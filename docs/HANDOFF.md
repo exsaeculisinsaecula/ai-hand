@@ -1,6 +1,12 @@
 # 인수인계 메모 — 받을 물건: 볼트·너트 → 빨간 공 · 파란 공 · 초록 공
 
-이 프로젝트를 이어받는 분이 먼저 읽을 문서입니다. 마지막 갱신: 2026-11-24
+이 프로젝트를 이어받는 분이 먼저 읽을 문서입니다. 마지막 갱신: 2026-12-01
+
+| 날짜 | 바뀐 점 | 자세히 |
+|---|---|---|
+| 2026-11-24 | 받을 물건을 빨강·파랑·초록 공으로, VLM(팀 vlm-go) 연동, CAM 1~4 | 1 · 2절 |
+| 2026-11-28 | 물리 비상정지 버튼 (USB-시리얼 어댑터) | 4절 '비상정지' |
+| 2026-12-01 | 비상정지를 라즈베리 파이 GPIO 로 (GND 방식 `--estop-gpio-input` · 루프 방식 `--estop-gpio`), GitHub Actions 자동 테스트 | 4절 |
 
 ## 1. 바뀐 점 (2026-11-24)
 - 받을 물건이 **볼트·너트(·와셔)** 에서 **빨간 공 / 파란 공 / 초록 공** 으로 바뀌었습니다.
@@ -139,9 +145,11 @@ python handover_app.py              # 대시보드가 Ollama 를 자동으로 �
 
 ## 4. 확인 방법
 ```powershell
-python -m unittest discover -s tests            # 143개 (팀 test 이미지가 없으면 2개 건너뜀)
+python -m unittest discover -s tests            # 194개 (팀원 전달 폴더·팀 test 이미지가 없으면 최대 3개 건너뜀)
 python handover_app.py --mock                   # 로봇 없이 대시보드 흐름 확인 → http://127.0.0.1:8090/index.html
 ```
+- GitHub 에 push · PR 을 올리면 같은 테스트가 자동으로 돕니다 (`.github/workflows/tests.yml`, Ubuntu · Python 3.12 · CPU torch + ultralytics).
+  PR 화면의 체크가 초록색인지 확인한 뒤 병합해 주십시오. 실물 카메라 · micro:bit · Ollama · GPIO 는 CI 에서 시험하지 않습니다.
 
 ### 비상정지 (물리 버튼) — `controller/estop.py` (2026-11-28)
 - **배선**: 버튼의 NC 접점 ① → 서보 전원(+) 직렬 (전원 직접 차단, 프로그램과 무관). NC 접점 ② → USB-시리얼 어댑터(CH340 · CP2102 · FT232)의 출력선(RTS 또는 DTR) ↔ 입력선(CTS · DSR · DCD 중 하나). 데이터선(TX/RX)은 쓰지 않음. micro:bit 펌웨어(`vlm_go/microbit_go.py`)는 그대로.
