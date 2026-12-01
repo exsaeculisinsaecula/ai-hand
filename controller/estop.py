@@ -10,10 +10,15 @@
        안 따라옴   = 버튼 눌림 · 전선 끊김 · 접점 고장 · 선이 한쪽 값에 붙음  → 정지
        어댑터 없음 = 분리 · 고장                                            → 정지
      정상일 때 닫혀 있는 NC 접점을 쓰므로, 배선이 끊겨도 '눌림'과 똑같이 정지한다(fail-safe).
-     라즈베리 파이에서 실행할 때는 어댑터 대신 GPIO 두 핀을 쓸 수 있다 (--estop-gpio OUT,IN, 예: 17,27):
-       출력 핀 GPIO17(물리 11번) → 1kΩ → NC 접점 ② → 입력 핀 GPIO27(물리 13번, 내부 풀다운).
-       검사 방식(능동 검사 · 고착 · 끊김 감지)은 어댑터와 똑같다. GND · 3.3V · 5V 핀은 쓰지 않는다.
-       NC 접점 ② 는 서보 전원이 흐르는 접점 ① 과 전기적으로 분리된 별도 접점이어야 한다 (7.4V 가 GPIO 에 들어가면 파이가 망가짐).
+     라즈베리 파이에서 실행할 때는 어댑터 대신 GPIO 를 쓸 수 있다. 두 배선 중 하나만 쓴다 (섞으면 핀이 망가질 수 있음):
+       GND 방식  (--estop-gpio-input 17): 버튼 C → GND(물리 6번), NC → GPIO17(물리 11번, 내부 풀업), NO 는 비움.
+         LOW = 풀림, HIGH = 눌림 · 단선 → 정지. 핀 하나를 읽기만 한다 (InputChecker).
+         신호선이 GND 에 닿는 고장(늘 LOW)은 '풀림'과 구별하지 못한다.
+       루프 방식 (--estop-gpio 17,27): GPIO17(물리 11번) → 1kΩ → 버튼 C, NC → GPIO27(물리 13번, 내부 풀다운).
+         어댑터와 같은 능동 검사라 신호선 고착까지 잡는다. 출력하기 전에 GPIO17 이 GND 에 묶여 있으면
+         (GND 방식 배선) 출력하지 않고 '회로 이상'으로 정지한다.
+       어느 쪽이든 GPIO 는 소프트웨어 정지 신호다. 서보 전원 차단은 별도로 구성하고,
+       GPIO 에 쓰는 접점을 서보 전원(7.4V)과 함께 쓰지 않는다 (7.4V 가 GPIO 에 들어가면 파이가 망가짐).
   3) 소프트웨어 잠금: 정지가 걸리면
        - 로봇에 STOP 을 확인 응답(ACK)이 올 때까지 반복해서 보낸다 (펌웨어는 이동 중 USB 를 잠깐씩만 본다)
        - 잠금이 풀릴 때까지 STOP · PING · VER 외의 모든 로봇 명령을 한 곳(GuardedLink)에서 막는다
@@ -41,9 +46,29 @@ LINE_KO = {"rts": "RTS", "dtr": "DTR", "cts": "CTS", "dsr": "DSR", "cd": "DCD", 
 GPIO_PORT = "RPI-GPIO"     # GPIO 방식의 '포트' 이름 (설정 저장 · 화면 표시용)
 
 
+# BCM 번호 → 40핀 헤더의 물리 번호
+BCM_PHYS = {2: 3, 3: 5, 4: 7, 17: 11, 27: 13, 22: 15, 10: 19, 9: 21, 11: 23, 0: 27, 5: 29, 6: 31, 13: 33, 19: 35,
+            26: 37, 14: 8, 15: 10, 18: 12, 23: 16, 24: 18, 25: 22, 8: 24, 7: 26, 1: 28, 12: 32, 16: 36, 20: 38, 21: 40}
+
+
 def line_ko(line: str) -> str:
-    """선 이름을 화면용으로: rts → RTS, gpio17 → GPIO17."""
+    """선 이름을 화면용으로: rts → RTS, gpio17 → GPIO17, gnd → GND."""
     return LINE_KO.get(line) or line.upper()
+
+
+def gpio_pin(line: str) -> int:
+    """'gpio17' → 17."""
+    if not line.startswith("gpio"):
+        raise ValueError(f"GPIO 선 이름이 아닙니다: {line}")
+    return int(line[4:])
+
+
+def pin_label(line: str) -> str:
+    """'gpio17' → 'GPIO17(물리 11번)'."""
+    if line.startswith("gpio"):
+        n = gpio_pin(line)
+        return f"GPIO{n}(물리 {BCM_PHYS[n]}번)" if n in BCM_PHYS else f"GPIO{n}"
+    return line_ko(line)
 
 
 ALLOWED_WHILE_STOPPED = ("STOP", "PING", "VER")
@@ -74,25 +99,52 @@ class SerialLoopDevice:
             pass
 
 
+class GpioWiringError(RuntimeError):
+    """GPIO 배선이 고른 방식과 맞지 않음 — 그대로 출력하면 핀이 망가질 수 있어 열지 않는다."""
+
+
 class GpioLoopDevice:
-    """라즈베리 파이 GPIO 두 핀으로 만든 검사 회로: 출력 핀 → (NC 접점) → 입력 핀(내부 풀다운).
+    """루프 방식: 출력 핀 → 1kΩ → 버튼 C, NC → 입력 핀(내부 풀다운).
 
     선 이름은 'gpio17' 처럼 BCM 번호를 담는다. 핀은 처음 쓸 때 연다.
     gpiozero(라즈베리 파이 OS 기본 설치, 파이 5 는 lgpio 사용)가 없거나 파이가 아니면 열 때 예외 → '연결 안 됨'으로 정지.
+    핀을 알려 주면(out_pin) 출력하기 전에 보호 검사를 한다 (_guard).
     """
+    GUARD_READS = 5
+    pin = staticmethod(gpio_pin)
 
-    def __init__(self, port: str = GPIO_PORT):
+    def __init__(self, port: str = GPIO_PORT, out_pin: int | None = None, in_pin: int | None = None):
         import gpiozero
         self._gz = gpiozero
         self.port = port
         self._outs: dict[str, object] = {}
         self._ins: dict[str, object] = {}
+        if out_pin is not None:
+            self._guard(out_pin, in_pin)
 
-    @staticmethod
-    def pin(line: str) -> int:
-        if not line.startswith("gpio"):
-            raise ValueError(f"GPIO 선 이름이 아닙니다: {line}")
-        return int(line[4:])
+    def _guard(self, out_pin: int, in_pin: int | None) -> None:
+        """출력 핀이 GND 에 묶여 있으면(GND 방식 배선: C → GND, NC → 이 핀) 출력하지 않는다.
+
+        두 핀을 잠깐 내부 풀업 입력으로 열어 읽는다. 루프 배선이면 둘 다 HIGH, 출력 핀이 버튼을 거쳐 GND 에 닿아 있으면 LOW.
+        버튼이 눌린 채 시작하면 이 검사로는 알 수 없다 — 그래서 루프 배선에는 1kΩ 을 반드시 넣는다.
+        """
+        probes = []
+        try:
+            for pin in (out_pin, in_pin):
+                if pin is not None:
+                    probes.append(self._gz.DigitalInputDevice(pin, pull_up=True))
+            time.sleep(0.001)
+            lows = sum(1 for _ in range(self.GUARD_READS) if not probes[0].pin.state)
+        finally:
+            for dev in probes:
+                try:
+                    dev.close()
+                except Exception:
+                    pass
+        if lows * 2 > self.GUARD_READS:
+            raise GpioWiringError(
+                f"{pin_label(f'gpio{out_pin}')} 이 GND 에 연결돼 있습니다 — GND 방식 배선(C → GND, NC → GPIO{out_pin})으로 보입니다. "
+                f"출력하면 핀이 망가질 수 있어 멈췄습니다. --estop-gpio-input {out_pin} 으로 실행하십시오")
 
     def set_out(self, line: str, value: bool) -> None:
         dev = self._outs.get(line)
@@ -116,13 +168,70 @@ class GpioLoopDevice:
         self._ins.clear()
 
 
+class GpioInputDevice:
+    """GND 방식: 버튼 C → GND, NC → 입력 핀(내부 풀업). 출력은 하지 않는다.
+
+    read_in 은 핀의 실제 전압을 준다: False(LOW) = 회로 닫힘 = 버튼 풀림, True(HIGH) = 열림 = 눌림 · 단선.
+    (gpiozero 는 풀업 입력의 value 를 뒤집어 LOW 를 1 로 주므로, 실제 전압인 pin.state 를 읽는다.)
+    """
+    pin = staticmethod(gpio_pin)
+
+    def __init__(self, port: str = GPIO_PORT):
+        import gpiozero
+        self._gz = gpiozero
+        self.port = port
+        self._ins: dict[str, object] = {}
+
+    def set_out(self, line: str, value: bool) -> None:
+        raise RuntimeError("GND 방식은 출력하지 않습니다")
+
+    def read_in(self, line: str) -> bool:
+        dev = self._ins.get(line)
+        if dev is None:
+            dev = self._ins[line] = self._gz.DigitalInputDevice(self.pin(line), pull_up=True)
+        return bool(dev.pin.state)
+
+    def close(self) -> None:
+        for dev in list(self._ins.values()):
+            try:
+                dev.close()
+            except Exception:
+                pass
+        self._ins.clear()
+
+
+def _gpio_port(desc: str) -> dict:
+    return {"port": GPIO_PORT, "vid": None, "pid": None, "serial": "", "location": "", "desc": desc}
+
+
 def gpio_setup(out_pin: int, in_pin: int, device_cls=GpioLoopDevice) -> dict:
-    """EStop 에 넘길 GPIO 방식 설정: lister · opener · 선 조합 (스위치 등록은 이 한 조합만 확인)."""
-    desc = f"라즈베리 파이 GPIO{out_pin}→GPIO{in_pin}"
+    """루프 방식으로 EStop 에 넘길 설정: lister · opener · 선 조합 (스위치 등록은 이 한 조합만 확인)."""
+    port = _gpio_port(f"라즈베리 파이 GPIO{out_pin}→GPIO{in_pin}")
     return {"kind": "gpio",
-            "lister": lambda: [{"port": GPIO_PORT, "vid": None, "pid": None, "serial": "", "location": "", "desc": desc}],
-            "opener": lambda port: device_cls(port),
+            "lister": lambda: [dict(port)],
+            "opener": lambda name: device_cls(name, out_pin, in_pin),
             "line_pairs": [(f"gpio{out_pin}", f"gpio{in_pin}")]}
+
+
+def gpio_input_setup(pin: int, device_cls=GpioInputDevice) -> dict:
+    """GND 방식으로 EStop 에 넘길 설정. 선 조합은 ('gnd', 'gpio17') — 버튼 C 가 GND, NC 가 입력 핀."""
+    port = _gpio_port(f"라즈베리 파이 GPIO{pin} (C→GND, NC→GPIO{pin})")
+    return {"kind": "gpio_input",
+            "lister": lambda: [dict(port)],
+            "opener": lambda name: device_cls(name),
+            "line_pairs": [("gnd", f"gpio{pin}")]}
+
+
+def gpio_input_cfg(pin: int) -> dict:
+    """--estop-gpio-input 으로 핀을 정하면 등록 없이 바로 이 설정으로 감시한다."""
+    return {"kind": "gpio_input", "port": GPIO_PORT, "vid": None, "pid": None, "serial": "", "location": "",
+            "desc": f"라즈베리 파이 GPIO{pin} (C→GND, NC→GPIO{pin})", "out": "gnd", "in": f"gpio{pin}", "settle_s": 0.02}
+
+
+def _check_pin(pin: int) -> int:
+    if not 4 <= pin <= 27:
+        raise ValueError(f"GPIO{pin} 는 쓸 수 없습니다 — BCM 4~27 중에서 고르십시오 (권장 17)")
+    return pin
 
 
 def parse_gpio_pins(text: str) -> tuple[int, int]:
@@ -131,12 +240,20 @@ def parse_gpio_pins(text: str) -> tuple[int, int]:
         out_pin, in_pin = (int(v) for v in text.replace(" ", "").split(","))
     except ValueError:
         raise ValueError("--estop-gpio 는 'OUT,IN' 형식의 BCM 번호입니다 (예: 17,27)") from None
-    for pin in (out_pin, in_pin):
-        if not 4 <= pin <= 27:
-            raise ValueError(f"GPIO{pin} 는 쓸 수 없습니다 — BCM 4~27 중에서 고르십시오 (권장 17,27)")
+    _check_pin(out_pin)
+    _check_pin(in_pin)
     if out_pin == in_pin:
         raise ValueError("출력 핀과 입력 핀은 달라야 합니다")
     return out_pin, in_pin
+
+
+def parse_gpio_pin(text: str) -> int:
+    """'17' → 17 (BCM 번호, --estop-gpio-input)."""
+    try:
+        pin = int(str(text).strip())
+    except ValueError:
+        raise ValueError("--estop-gpio-input 은 BCM 핀 번호 하나입니다 (예: 17)") from None
+    return _check_pin(pin)
 
 
 def list_serial_ports() -> list[dict]:
@@ -196,6 +313,30 @@ class LoopChecker:
         a = self._half(first)
         b = self._half(not first)
         return (a is not None and b is not None), max(a or 0.0, b or 0.0)
+
+
+class InputChecker:
+    """GND 방식 검사: 입력 핀을 READS 번 읽어 모두 LOW 여야 통과 (한 번이라도 HIGH = 열림).
+
+    LoopChecker 와 같은 check() → (통과, 걸린 시간) 을 준다. 연속 실패 · 연속 통과 판정은 EStop 이 똑같이 한다.
+    능동 검사가 아니어서 '신호선이 GND 에 닿음(늘 LOW)' 고장은 '풀림'과 구별할 수 없다.
+    """
+    READS = 3
+    POLL_S = 0.002
+
+    def __init__(self, dev, in_line: str, clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep):
+        self.dev, self.in_line = dev, in_line
+        self.clock, self.sleep = clock, sleep
+
+    def check(self) -> tuple[bool, float]:
+        t0 = self.clock()
+        for k in range(self.READS):
+            if k:
+                self.sleep(self.POLL_S)
+            if self.dev.read_in(self.in_line):          # HIGH = 열림 (눌림 · 단선)
+                return False, self.clock() - t0
+        return True, self.clock() - t0
 
 
 # ---------------------------------------------------------------- --mock 용 가상 회로
@@ -260,9 +401,10 @@ class EStop:
                  mock_world: MockSwitchWorld | None = None, kind: str = "serial",
                  line_pairs: list[tuple[str, str]] | None = None):
         self.link = link
-        self.kind = kind                      # serial (USB-시리얼 어댑터) | gpio (라즈베리 파이 GPIO)
+        self.kind = kind                      # serial (USB-시리얼 어댑터) | gpio (GPIO 루프) | gpio_input (GPIO GND 방식)
+        self.is_gpio = kind.startswith("gpio")
         self.line_pairs = list(line_pairs or LINE_PAIRS)
-        self.dev_ko = "GPIO" if kind == "gpio" else "어댑터"                      # 원래 링크 (STOP 은 차단 없이 바로 보냄)
+        self.dev_ko = "GPIO" if self.is_gpio else "어댑터"                      # 원래 링크 (STOP 은 차단 없이 바로 보냄)
         self.cfg = dict(cfg) if cfg else None
         self.log = log or (lambda d, t: None)
         self.lister, self.opener = lister, opener
@@ -494,13 +636,16 @@ class EStop:
                 return
             try:
                 dev = self.opener(p["port"])
+            except GpioWiringError as exc:               # 배선이 방식과 다름 — 출력하지 않고 정지
+                self._set_input("fault", str(exc))
+                self.trip("device", "비상정지 GPIO 배선이 실행 방식과 맞지 않습니다 — 출력을 멈췄습니다")
+                return
             except Exception as exc:
                 self._set_input("absent", f"{p['port']} 를 열 수 없습니다 ({exc.__class__.__name__}) — {self._check_hint()}")
                 self.trip("device", f"비상정지 스위치 {self.dev_ko}를 열 수 없습니다")
                 return
             self.device, self.port_now = dev, p["port"]
-            self.checker = LoopChecker(dev, self.cfg["out"], self.cfg["in"], float(self.cfg.get("settle_s", 0.04)),
-                                       clock=self.clock, sleep=self.sleep, rng=self.rng)
+            self.checker = self._checker(dev, self.cfg["out"], self.cfg["in"], float(self.cfg.get("settle_s", 0.04)))
             self._fails = self._oks = 0
             self._set_input("checking", "회로 확인 중")
             self.log("SYS", f"[비상정지] 스위치 {self.dev_ko} 연결 ({p['port']} · {line_ko(self.cfg['out'])}→{line_ko(self.cfg['in'])})")
@@ -529,8 +674,29 @@ class EStop:
                     self._set_input("open", "회로 열림 — 버튼 눌림 또는 배선 끊김")
                     self.trip("button", "비상정지 버튼이 눌렸습니다 (또는 배선 끊김)")
 
+    def _checker(self, dev, out_line: str, in_line: str, settle_s: float):
+        if out_line == "gnd":                            # GND 방식: 읽기만
+            return InputChecker(dev, in_line, clock=self.clock, sleep=self.sleep)
+        return LoopChecker(dev, out_line, in_line, settle_s, clock=self.clock, sleep=self.sleep, rng=self.rng)
+
+    def wiring_hint(self) -> str:
+        """GPIO 방식의 배선 안내 (화면 · 기록용). 어댑터 방식은 빈 문자열."""
+        if not self.is_gpio:
+            return ""
+        o, i = (self.cfg["out"], self.cfg["in"]) if self.cfg else self.line_pairs[0]
+        if o == "gnd":
+            return (f"버튼 C → GND(물리 6번 등), NC → {pin_label(i)} · 내부 풀업, NO 는 연결 안 함. "
+                    f"LOW = 풀림, HIGH = 눌림 또는 단선 → 정지")
+        return (f"{pin_label(o)} → 1kΩ → 버튼 C, NC → {pin_label(i)} · 내부 풀다운, NO 는 연결 안 함. "
+                f"GND · 3.3V · 5V 핀은 쓰지 않음")
+
+    def _gpio_err(self, what: str, exc: Exception) -> str:
+        if isinstance(exc, GpioWiringError):
+            return str(exc)
+        return f"GPIO 를 {what} ({exc.__class__.__name__}) — {self._check_hint()}"
+
     def _check_hint(self) -> str:
-        if self.kind == "gpio":
+        if self.is_gpio:
             return "라즈베리 파이에서 실행 중인지, gpiozero 가 설치됐는지, 다른 프로그램이 그 핀을 쓰지 않는지 확인하십시오"
         return "어댑터 USB 를 확인하십시오"
 
@@ -575,10 +741,10 @@ class EStop:
         self._pair_cands = []
         self._pair_open_err = ""
         what = (f"GPIO {', '.join(f'{line_ko(o)}→{line_ko(i)}' for o, i in self.line_pairs)} 회로를"
-                if self.kind == "gpio" else f"어댑터 {len(ports)}개의 선 조합을")
+                if self.is_gpio else f"어댑터 {len(ports)}개의 선 조합을")
         self.pairing = {"step": "scan", "msg": f"{what} 검사하는 중입니다 (버튼은 풀어 두십시오)",
                         "found": 0, "port": "", "lines": "", "ports": [p["port"] for p in ports]}
-        self.log("SYS", f"[비상정지 등록] 시작 — {'GPIO' if self.kind == 'gpio' else f'시리얼 포트 {len(ports)}개'} 검사")
+        self.log("SYS", f"[비상정지 등록] 시작 — {'GPIO' if self.is_gpio else f'시리얼 포트 {len(ports)}개'} 검사")
         if not ports:
             self._pair_end("failed", "USB-시리얼 어댑터를 찾지 못했습니다 — 어댑터를 PC 에 꽂으십시오")
 
@@ -599,10 +765,10 @@ class EStop:
                 dev = self._pair_dev(p["port"])
             except Exception as exc:                        # 다른 프로그램이 쓰는 포트 등 — 건너뜀
                 self._pair_queue = [(q, pr) for q, pr in self._pair_queue if q["port"] != p["port"]]
-                if self.kind == "gpio":
-                    self._pair_open_err = f"GPIO 를 열 수 없습니다 ({exc.__class__.__name__}) — {self._check_hint()}"
+                if self.is_gpio:
+                    self._pair_open_err = self._gpio_err("열 수 없습니다", exc)
                 return
-            chk = LoopChecker(dev, o, i, self.SCAN_SETTLE_S, clock=self.clock, sleep=self.sleep, rng=self.rng)
+            chk = self._checker(dev, o, i, self.SCAN_SETTLE_S)
             lat_max = 0.0
             try:
                 for k in range(self.PAIR_CHECKS):
@@ -611,8 +777,8 @@ class EStop:
                         return
                     lat_max = max(lat_max, lat)
             except Exception as exc:
-                if self.kind == "gpio":
-                    self._pair_open_err = f"GPIO 를 읽을 수 없습니다 ({exc.__class__.__name__}) — {self._check_hint()}"
+                if self.is_gpio:
+                    self._pair_open_err = self._gpio_err("읽을 수 없습니다", exc)
                 return
             self._pair_cands.append({"port": p, "out": o, "in": i, "checker": chk, "fails": 0, "lat": lat_max})
             self.pairing["found"] = len(self._pair_cands)
@@ -665,11 +831,10 @@ class EStop:
         for port in list(self._pair_devs):
             if port not in keep:
                 self._close_pair_dev(port)
-        if not n and self.kind == "gpio":
-            o, i = (line_ko(x) for x in self.line_pairs[0])
+        if not n and self.is_gpio:
             self._pair_end("failed", self._pair_open_err or (
-                f"신호가 되돌아오지 않습니다 — 버튼이 풀려 있는지, {o} → 1kΩ → NC 접점 → {i} 로 연결했는지 "
-                f"(NC 접점은 서보 전원 접점과 분리된 두 번째 접점), 핀 번호가 BCM 번호인지 확인하십시오"))
+                f"회로가 닫혀 있지 않습니다 — 버튼이 풀려 있는지, 배선이 [{self.wiring_hint()}] 와 같은지, "
+                f"핀 번호가 BCM 번호인지 확인하십시오"))
             return
         if not n:
             self._pair_end("failed", "신호가 되돌아오는 회로가 없습니다 — 버튼이 풀려 있는지, NC 접점(보통 빨간 표시)에 "
@@ -689,7 +854,7 @@ class EStop:
         self._pair_close_all()
         self.cfg = cfg
         self.device, self.port_now = dev, p["port"]
-        self.checker = LoopChecker(dev, c["out"], c["in"], settle, clock=self.clock, sleep=self.sleep, rng=self.rng)
+        self.checker = self._checker(dev, c["out"], c["in"], settle)
         self._fails, self._oks = 0, self.CLOSE_AFTER_OKS
         self._set_input("closed", "버튼 풀림 · 회로 정상")
         self._ok_since = self.clock()
@@ -738,6 +903,7 @@ class EStop:
                 "port": self.port_now or cfg.get("port", ""),
                 "lines": f"{line_ko(cfg['out'])}→{line_ko(cfg['in'])}" if cfg else "",
                 "kind": self.kind,
+                "wiring": self.wiring_hint(),
                 "latched": self.latched,
                 "reason": self.reason,
                 "sources": sorted(self.sources),
