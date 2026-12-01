@@ -184,7 +184,7 @@ class CameraWatchdogTests(unittest.TestCase):
         self.assertEqual(rt._cam_gen, 1)
         self.assertEqual(started, [(1,)])
         self.assertIsNone(rt.jpeg)
-        self.assertIn("영상이 멈춰", rt.cam_error)
+        self.assertIn("칸 아래 목록", rt.cam_error)
         self.assertIn("연결 끊김", rt.cam_error)
 
     def test_healthy_or_off_camera_is_left_alone(self):
