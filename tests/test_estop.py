@@ -152,6 +152,96 @@ def run(es, clock, seconds):
         es.tick()
 
 
+
+class StartupNoPopupTests(unittest.TestCase):
+    """시작하자마자 비상정지 창(잠금)이 뜨지 않는다. 그래도 스위치가 정상으로 확인되기 전에는 로봇이 움직이지 않는다."""
+
+    def setUp(self):
+        self.clock = Clock()
+        self.w = Wire(self.clock)
+
+    def _make(self):
+        self.es, self.bench, self.link, self.saved, self.logs = make(self.clock, [self.w], cfg=cfg_for(self.w))
+        return self.es
+
+    def test_adapter_missing_at_start_blocks_without_latch_and_logs_once(self):
+        self.w.plugged = False
+        es = self._make()
+        run(es, self.clock, 3.5)                              # 다시 찾기를 여러 번 해도
+        self.assertFalse(es.latched)
+        self.assertEqual(es.input, "absent")
+        self.assertFalse(es.allow("OPEN"))
+        self.assertEqual(self.link.sent.count("STOP"), 1)     # 이전 동작이 남아 있어도 멈춤 — 창 없이 한 번만
+        self.assertFalse([t for d, t in self.logs if d == "ERR"])   # 알람 줄에 남지 않게 (연결되면 사라지는 배너로 따로 표시)
+        errs = [t for d, t in self.logs if "확인 전" in t]
+        self.assertEqual(len(errs), 1, errs)                  # 같은 이유는 한 번만 기록
+        self.assertIn("확인 전", errs[0])
+        self.assertIn("—", errs[0])
+        self.assertIn("확인하지 못했습니다", es.block_reason())
+        self.assertFalse(es.status()["armed"])
+        self.w.plugged = True                                 # 나중에 꽂으면 바로 쓸 수 있음
+        run(es, self.clock, 1.5)
+        self.assertTrue(es.armed)
+        self.assertTrue(es.allow("OPEN"))
+        self.assertFalse(es.latched)
+        self.assertTrue(es.home_blocked)                       # 사람이 배선을 만지던 중일 수 있음 → 자동 HOME 없음
+
+    def test_problems_after_first_healthy_check_still_latch(self):
+        es = self._make()
+        run(es, self.clock, 0.3)
+        self.assertTrue(es.armed)
+        self.w.plugged = False
+        run(es, self.clock, 0.3)
+        self.assertTrue(es.latched)
+        self.assertIn("STOP", self.link.sent)
+
+    def test_pressed_at_start_then_released_does_not_move_the_robot(self):
+        self.w.pressed = True
+        es = self._make()
+        run(es, self.clock, 0.5)
+        self.assertFalse(es.latched)
+        self.assertEqual(es.input, "open")
+        self.assertFalse(es.allow("HOME"))
+        self.w.pressed = False
+        run(es, self.clock, 0.5)
+        self.assertTrue(es.armed)
+        self.assertTrue(es.home_blocked)                      # Runtime 이 자동 HOME 을 보내지 않음
+        self.assertTrue(any("스스로 움직이지 않습니다" in t for _, t in self.logs))
+
+    def test_watchdog_waits_for_first_healthy_check(self):
+        self.w.plugged = False
+        es = self._make()
+        es._thread = object()                                 # 감시 스레드가 있는 것처럼
+        self.clock.sleep(2.0)
+        es.watchdog()
+        self.assertFalse(es.latched)
+        self.w.plugged = True
+        run(es, self.clock, 1.5)
+        self.clock.sleep(2.0)
+        es.watchdog()
+        self.assertTrue(es.latched)
+        self.assertIn("watchdog", es.sources)
+
+    def test_unpair_allowed_before_first_healthy_check(self):
+        self.w.plugged = False
+        es = self._make()
+        run(es, self.clock, 0.3)
+        ok, msg = es.unpair()
+        self.assertTrue(ok, msg)
+        self.assertTrue(es.allow("OPEN"))                     # 미등록 = 화면 · micro:bit 정지만 사용
+        self.assertTrue(es.home_blocked)                      # 그래도 로봇이 스스로 HOME 하지 않음
+
+    def test_pressed_at_start_sends_stop_without_popup(self):
+        self.w.pressed = True
+        es = self._make()
+        run(es, self.clock, 0.5)
+        self.assertFalse(es.latched)
+        self.assertIn("STOP", self.link.sent)
+        self.assertTrue(es.prearm_problem())
+        n = len(self.link.sent)
+        es.robot_connected()                                  # 확인 전 로봇이 연결돼도 STOP
+        self.assertEqual(self.link.sent[n:], ["STOP"])
+
 class MonitorTests(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
@@ -243,8 +333,8 @@ class MonitorTests(unittest.TestCase):
             seen.add(self.es.input)
             self.assertFalse(self.es.allow("OPEN"))        # 한 순간도 움직임을 허락하지 않음
         self.assertNotIn("closed", seen)
-        self.assertTrue(self.es.latched)
-        self.assertFalse(self.es.reset()[0])
+        self.assertFalse(self.es.latched)                # 한 번도 정상이 아니었음 → 정지 창 없이 계속 막기만
+        self.assertFalse(self.es.armed)
         chk = LoopChecker(_Dev(self.w), "rts", "cts", 0.04, clock=self.clock, sleep=self.clock.sleep, rng=random.Random(5))
         self.assertLess(sum(chk.check()[0] for _ in range(400)), 40)   # 잡음이 검사를 통과하는 비율 < 10%
 
@@ -737,7 +827,9 @@ class GpioInputTests(_GpioBase):
         self.board.wiring = ("gnd", 22)                     # 버튼은 22 에, 실행은 17 로
         es = self._make(pin=17)
         run(es, self.clock, 0.3)
-        self.assertTrue(es.latched)
+        self.assertFalse(es.latched)                     # 시작 직후 문제: 정지 창(잠금)은 걸지 않음
+        self.assertFalse(es.armed)
+        self.assertFalse(es.allow("OPEN"))                  # 그래도 로봇 명령은 막힘
         self.assertEqual(es.input, "open")
 
     def test_never_drives_an_output(self):
@@ -764,7 +856,9 @@ class GpioInputTests(_GpioBase):
         es = self._make()
         run(es, self.clock, 0.2)
         self.assertEqual(es.input, "absent")
-        self.assertTrue(es.latched)
+        self.assertFalse(es.latched)                     # 시작 직후 문제: 정지 창(잠금)은 걸지 않음
+        self.assertFalse(es.armed)
+        self.assertFalse(es.allow("OPEN"))                  # 그래도 로봇 명령은 막힘
         self.assertIn("gpiozero", es.status()["detail"])
         self.assertFalse(es.allow("HOME"))
 
@@ -840,12 +934,13 @@ class GpioLoopTests(_GpioBase):
         cfg = {"kind": "gpio", "port": self.mod.GPIO_PORT, "vid": None, "out": "gpio17", "in": "gpio27", "settle_s": 0.02}
         es = self._make(cfg=cfg)
         run(es, self.clock, 1.5)                            # 다시 열기를 여러 번 시도해도
-        self.assertTrue(es.latched)
+        self.assertFalse(es.latched)                     # 시작 직후 문제: 정지 창(잠금)은 걸지 않음
+        self.assertFalse(es.armed)
+        self.assertFalse(es.allow("OPEN"))                  # 그래도 로봇 명령은 막힘
         self.assertEqual(es.input, "fault")
         self.assertIn("--estop-gpio-input 17", es.status()["detail"])
         self.assertEqual(self.board.outputs_opened, [])
         self.assertFalse(self.board.damaged)
-        self.assertFalse(es.reset()[0])
         es.close()
         es2 = self._make()                                  # 등록을 시도해도 출력하지 않음
         self._pair(es2, expect="failed")
@@ -859,7 +954,9 @@ class GpioLoopTests(_GpioBase):
         es = self._make(cfg=cfg)
         run(es, self.clock, 0.2)
         self.assertEqual(es.input, "absent")
-        self.assertTrue(es.latched)
+        self.assertFalse(es.latched)                     # 시작 직후 문제: 정지 창(잠금)은 걸지 않음
+        self.assertFalse(es.armed)
+        self.assertFalse(es.allow("OPEN"))                  # 그래도 로봇 명령은 막힘
         self.assertIn("gpiozero", es.status()["detail"])
 
 

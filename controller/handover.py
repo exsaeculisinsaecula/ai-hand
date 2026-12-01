@@ -85,6 +85,7 @@ class HandoverTask:
         self.message = IDLE_MSG
         self.tone = "pass"
         self.stopped = False
+        self.home_first = False                 # True 면 다음 요청 때 OPEN 대신 HOME (시작 뒤 첫 HOME 을 미룬 경우)
         self.entered = clock()
         self.last_seen: dict | None = None
         self.parse_reply = ""
@@ -259,8 +260,15 @@ class HandoverTask:
         self._reset_detection()
         self._rearm_wait = False
         self._enter("REQUEST", f"{LABEL_KO[target]} 요청 — 손을 펴는 중")
-        self._send("OPEN")
-        return {"ok": True, "reply": reply, "target": target, "info": info, "robot": "OPEN"}
+        cmd = "HOME" if self.home_first else "OPEN"     # HOME = 손 펴기 + 정면 (시작 뒤 아직 HOME 을 못 보낸 경우)
+        if not self._send(cmd):                         # 비상정지 확인 전 · 로봇 미연결 → 요청을 되돌림 (REQUEST 에 멈춰 있지 않게)
+            why = getattr(self.link, "block_reason", "") or "로봇이 연결되지 않았습니다 — micro:bit USB 케이블 · 전원을 확인하십시오"
+            self.requests -= 1
+            self.target, self._cycle_t0 = None, None
+            self._enter("IDLE", f"요청을 로봇에 보내지 못했습니다 — {why}", "warn")
+            return {"ok": False, "reply": f"요청을 로봇에 보내지 못했습니다 — {why}", "info": info}
+        self.home_first = False
+        return {"ok": True, "reply": reply, "target": target, "info": info, "robot": cmd}
 
     def set_pointing(self, left_angle: float, right_angle: float, hold_s: float = 1.5, wait_s: float = 2.0) -> None:
         """쟁반에서 고른 공 쪽으로 손목을 돌려 '알아봤다'를 보여 주기. 쟁반 왼쪽 끝·오른쪽 끝 각도로 보정."""
@@ -657,7 +665,7 @@ class HandoverTask:
             return
         what = raw.split(",", 1)[1]
         self._awaiting = None
-        if what == "OPEN" and self.state == "REQUEST":
+        if what in ("OPEN", "HOME") and self.state == "REQUEST":
             if self.point_cfg and self.target:
                 self._point_phase, self._point_t = "wait_pick", self.clock()
                 self.message = f"쟁반에서 {LABEL_KO[self.target]}을 찾는 중"

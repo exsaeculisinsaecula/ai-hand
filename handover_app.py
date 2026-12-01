@@ -59,6 +59,120 @@ def vlm_off_hint(vlm) -> str:
     return getattr(vlm, "status_note", "") or "Ollama 를 켜십시오 (ollama serve)"
 
 
+def _why_fix(text: str, fix: str = "") -> tuple[str, str]:
+    """'이유 — 해결' 문구를 둘로 나눔 (해결이 없으면 fix 기본값)."""
+    why, _, rest = (text or "").partition(" — ")
+    return why.strip(), (rest.strip() or fix)
+
+
+CAM_FIX = "USB 카메라를 꽂으면 자동으로 연결됩니다. 꽂혀 있다면 케이블 · USB 포트를 바꿔 보십시오"
+
+
+def camera_rows(snap: dict) -> list[dict]:
+    """연결해 둔 모든 카메라 (CAM 1~4 자리 순서): 기본 카메라 + 추가 카메라 칸."""
+    order = list(snap.get("view_order") or ["hand", "2", "3", "4"])
+    views = {str(v.get("slot")): v for v in snap.get("views") or []}
+    cam = snap.get("camera") or {}
+    rows = []
+    for pos, key in enumerate(order, 1):
+        if key == "hand":
+            rows.append({"key": "camera", "name": f"카메라 CAM {pos}", "src": cam.get("index"), "off": bool(cam.get("off")),
+                         "ok": bool(cam.get("running")) and not cam.get("error"), "error": cam.get("error") or "",
+                         "fps": cam.get("fps", 0)})
+        elif key in views:
+            v = views[key]
+            rows.append({"key": f"view{key}", "name": f"카메라 CAM {pos}", "src": v.get("src"), "off": bool(v.get("off")),
+                         "ok": bool(v.get("ok")), "error": v.get("error") or "", "fps": v.get("fps", 0)})
+    return rows
+
+
+def health_checks(snap: dict) -> list[dict]:
+    """신호등(정지 · 주의 · 정상)을 눌렀을 때 보여 줄 항목별 상태.
+
+    level: stop(빨강 · 로봇이 멈췄거나 움직일 수 없음) · warn(주의) · info(알아 둘 것) · ok(정상).
+    항목마다 why(지금 무슨 일인지 · 이유)와 fix(어떻게 하면 되는지)를 담는다.
+    """
+    out = []
+
+    def add(key, name, level, state, why="", fix=""):
+        out.append({"key": key, "name": name, "level": level, "state": state, "why": why, "fix": fix})
+
+    es = snap.get("estop") or {}
+    if es.get("latched"):
+        why = es.get("reason") or "비상 정지"
+        fix = ("주변에 사람 · 손이 없는지 확인하고 정지 창에서 안전 확인에 체크한 뒤 [정지 해제 · 대기 복귀]를 누르십시오"
+               if es.get("reset_ready") else (es.get("reset_why") or ""))
+        add("estop", "비상정지", "stop", "정지 잠금", why, fix)
+    elif es.get("paired") and es.get("input") in ("open", "absent", "fault"):
+        why, fix = _why_fix(es.get("detail", ""), "스위치 연결을 확인하십시오")
+        state = {"open": "버튼 눌림", "absent": "연결 안 됨", "fault": "회로 이상"}[es["input"]]
+        if not es.get("armed"):
+            state += " · 확인 전"
+            why += " — 확인될 때까지 로봇 명령은 막힙니다 (정지 창은 띄우지 않음)"
+        add("estop", "비상정지 스위치", "stop", state, why, fix)
+    elif es.get("paired") and es.get("input") == "checking":
+        add("estop", "비상정지 스위치", "warn", "확인 중", "스위치 회로를 확인하는 중입니다", "잠시 기다리십시오 (보통 1초 안에 끝납니다)")
+    elif not es.get("paired"):
+        add("estop", "비상정지 스위치", "info", "미등록",
+            "물리 비상정지 버튼이 등록되지 않았습니다 — 화면 [비상 정지] · Space · micro:bit A+B 로만 멈춥니다",
+            "버튼을 쓰려면 상단 [비상정지] → [스위치 등록] 을 하십시오")
+    else:
+        add("estop", "비상정지 스위치", "ok", "정상", f"버튼 풀림 · 회로 정상 ({es.get('lines', '')})")
+
+    if snap.get("stopped") and not es.get("latched"):
+        add("task_stop", "작업", "stop", "정지", *_why_fix(snap.get("message", ""),
+            "주변을 확인한 뒤 [정지 해제 · 대기 복귀]를 누르십시오"))
+
+    rb = snap.get("robot") or {}
+    st = rb.get("status")
+    if snap.get("is_mock"):
+        add("robot", "로봇 (micro:bit)", "info", "모의 로봇", "--mock 으로 실행해 실물 로봇을 쓰지 않습니다",
+            "실물을 쓰려면 --mock 없이 다시 실행하십시오")
+    elif st == "disconnected":
+        add("robot", "로봇 (micro:bit)", "stop", "연결 끊김", "micro:bit 가 연결되지 않았습니다",
+            "micro:bit USB 케이블 · 허브를 확인하십시오. 꽂으면 자동으로 연결됩니다")
+    elif st == "no_response":
+        add("robot", "로봇 (micro:bit)", "warn", "응답 없음",
+            f"micro:bit 가 {rb.get('last_rx_s', '?')}초 동안 응답하지 않았습니다",
+            "micro:bit 전원 · USB 케이블을 확인하고, 멈췄다면 뒷면 리셋 버튼을 누르십시오")
+    elif st in ("connecting", "updating"):
+        add("robot", "로봇 (micro:bit)", "warn", "연결 중" if st == "connecting" else "펌웨어 설치 중",
+            "로봇에 연결하는 중입니다" if st == "connecting" else "펌웨어를 자동으로 설치하는 중입니다",
+            "잠시 기다리십시오 (USB 를 뽑지 마십시오)")
+    elif rb.get("fw_warning"):
+        add("robot", "로봇 (micro:bit)", "warn", "펌웨어 버전 다름", rb["fw_warning"],
+            "대시보드를 다시 켜면 자동으로 설치합니다. 안 되면 대시보드를 끈 뒤 vlm_go 폴더에서 python vlm_go.py --install")
+    else:
+        add("robot", "로봇 (micro:bit)", "ok", "연결됨", f"{rb.get('port', '')} · 펌웨어 {rb.get('fw', '')}")
+
+    for c in camera_rows(snap):
+        if c["off"]:
+            add(c["key"], c["name"], "info", "꺼 둠", "대시보드에서 꺼 둔 카메라입니다", "카메라 칸의 [켜기]를 누르십시오")
+        elif c["ok"]:
+            add(c["key"], c["name"], "ok", "정상", f"{c['src']}번 · {c['fps']}fps")
+        else:
+            why, fix = _why_fix(c["error"] or "카메라 연결 끊김", CAM_FIX)
+            add(c["key"], c["name"], "warn", "연결 끊김", why, fix)
+
+    vlm = snap.get("vlm") or {}
+    if vlm.get("note") == "--no-vlm":
+        add("vlm", "VLM (Gemma)", "info", "끔", "--no-vlm 으로 실행해 단어 규칙 · 색 규칙으로 동작합니다",
+            "VLM 을 쓰려면 --no-vlm 을 빼고 다시 실행하십시오")
+    elif not vlm.get("online"):
+        add("vlm", "VLM (Gemma)", "warn", "꺼짐", *_why_fix(vlm.get("note") or "Ollama 에 연결할 수 없습니다",
+            "Ollama 를 켜십시오 (ollama serve)"))
+    else:
+        add("vlm", "VLM (Gemma)", "ok", "연결됨", f"{vlm.get('model', '')}")
+
+    if not snap.get("stopped") and snap.get("tone") == "warn" and snap.get("message"):
+        add("task", "작업", "warn", "확인 필요", *_why_fix(snap["message"], "화면 안내를 따르십시오"))
+    elif snap.get("state") in ("RECEIVE", "VERIFY"):
+        add("task", "작업", "info", "작업자 차례", *_why_fix(snap.get("message", ""), "화면 안내를 따르십시오"))
+    elif not snap.get("stopped"):
+        add("task", "작업", "ok", "대기" if snap.get("state") == "IDLE" else "작업 중", snap.get("message", ""))
+    return out
+
+
 class RobotLink:
     """micro:bit 자동 연결 관리: 포트 탐색 · 끊김 감지/재연결 · 2초 PING · 펌웨어 버전 확인/자동 설치.
 
@@ -441,7 +555,7 @@ class ViewCam:
                 kind, src = self._open()
                 if kind is None:
                     self.error = ("꺼 둔 카메라입니다 — 칸의 [켜기]를 누르십시오" if self.off() else
-                                  f"카메라 {self.src}번이 연결되지 않았습니다 — USB 웹캠을 꽂거나 칸 아래 목록에서 다른 카메라를 고르십시오")
+                                  "카메라 연결 끊김 — USB 카메라를 꽂으면 자동으로 연결됩니다. 꽂혀 있다면 케이블 · USB 포트를 바꿔 보십시오. 칸 아래 목록에서 다른 카메라를 고를 수도 있습니다")
                     self.frame = self.jpeg = None
                     time.sleep(2.0)
                     continue
@@ -611,7 +725,7 @@ class Runtime:
         else:
             src = int(src) if str(src).isdigit() else str(src)
             self.views[slot] = ViewCam(self, slot, src)
-            msg = f"{slot}번 칸: 카메라 {src}" + (" (손 카메라와 같은 영상)" if src == self.camera_index else "")
+            msg = f"{slot}번 칸: 카메라 {src}" + (" (기본 카메라와 같은 영상)" if src == self.camera_index else "")
         self._save_views()
         self.task._log("SYS", msg)
         return {"ok": True, "reply": msg}
@@ -632,7 +746,7 @@ class Runtime:
         self._save_views()
         active = getattr(self.task, "vlm_active", None)
         how = "팀원 VLM" if callable(active) and active() else "색 규칙"
-        msg = f"{self.tray_slot}번 칸을 쟁반 카메라로 씁니다 (색은 {how})" if self.tray_slot else "쟁반 카메라 해제 — 손 카메라 화면에서 찾습니다"
+        msg = f"{self.tray_slot}번 칸을 쟁반 카메라로 씁니다 (색은 {how})" if self.tray_slot else "쟁반 카메라 해제 — 기본 카메라 화면에서 찾습니다"
         self.task._log("SYS", msg)
         return {"ok": True, "reply": msg}
 
@@ -728,11 +842,15 @@ class Runtime:
         notes = []
         if not found:
             return notes
-        if self.camera_index not in found and not self.camera_off():   # 일부러 끈 손 카메라는 바꾸지 않음
+        # 기본 카메라는 1번이 먼저. 0번(노트북 내장 등 — 우리 장비에는 없음)은 다른 카메라가 하나도 없을 때만 씀
+        found = sorted(found, key=lambda i: (i == 0, i != 1, i))
+        if len(found) > 1:
+            found = [i for i in found if i != 0]
+        if self.camera_index not in found and not self.camera_off():   # 일부러 끈 기본 카메라는 바꾸지 않음
             new_hand = found[0]
             if new_hand != self.camera_index:
                 self.select_camera("hand", new_hand)
-                notes.append(f"손 카메라 → {new_hand}번")
+                notes.append(f"기본 카메라 → {new_hand}번")
         shown = {v.src for v in self.views.values()}
         extra = [i for i in found if i != self.camera_index and i not in shown]
         if not extra:
@@ -936,7 +1054,7 @@ class Runtime:
         if not self.link.connected:
             return {"ok": False, "reply": "로봇이 연결되지 않았습니다 — micro:bit USB 케이블 · 전원을 확인하십시오"}
         if not self._camera_ok():
-            return {"ok": False, "reply": "손 카메라 영상이 없습니다 — 로봇 손을 비추는 카메라를 연결하십시오"}
+            return {"ok": False, "reply": "카메라 영상이 없습니다 — 로봇 손을 비추는 카메라를 연결하십시오"}
         self._locating = True
         self.locate_status = {"phase": "moving", "msg": "손을 쥐었다 펴서 위치를 찾는 중"}
         threading.Thread(target=self._locate_hand_run, daemon=True).start()
@@ -1103,10 +1221,10 @@ class Runtime:
                 self._cam_opened_t = time.monotonic()
                 self._opened_index = idx
                 self._cam_switch = False            # 지금 고른 번호를 열었으니 바꾸기 요청은 처리됨
-                self.task._log("SYS", f"USB 웹캠({idx}번) 연결됨")
+                self.task._log("SYS", f"카메라 연결됨 ({idx}번)")
                 return cap
             cap.release()
-            self.cam_error = f"USB 웹캠({self.camera_index}번)이 연결되지 않았습니다 — 꽂으면 자동으로 연결됩니다"
+            self.cam_error = "카메라 연결 끊김 — USB 카메라를 꽂으면 자동으로 연결됩니다. 꽂혀 있다면 케이블 · USB 포트를 바꿔 보십시오"
             self.jpeg = None
             time.sleep(2.0)
         return None
@@ -1347,7 +1465,10 @@ class Runtime:
         if self._home_pending and connected and self.task.state == "IDLE" and not self.task.stopped \
                 and self.estop.allow("HOME"):
             self._home_pending = False               # 시작 직후 스위치 확인을 기다렸다가 첫 HOME
-            self.task._send("HOME")
+            if self.estop.home_blocked:              # 시작할 때 버튼이 눌려 있었음 → 풀었다고 로봇이 움직이면 안 됨
+                self.task.home_first = True          # 첫 요청 때 OPEN 대신 HOME (손 펴기 + 펌웨어 정지 상태 풀기)
+            else:
+                self.task._send("HOME")
 
     STALL_S = 5.0
 
@@ -1362,14 +1483,17 @@ class Runtime:
         self._cam_opened_t = 0.0
         self.jpeg = None
         self.fps = 0.0
-        self.cam_error = f"카메라 {self.camera_index}번이 영상을 보내지 않아 다시 여는 중입니다 (USB 연결 · 허브 전원 확인)"
+        self.cam_error = "카메라 연결 끊김 (영상이 멈춰 다시 여는 중) — USB 연결 · 허브 전원을 확인하십시오"
         self.task._log("ERR", f"카메라 {self.camera_index}번 영상 멈춤 {since:.0f}초 — 다시 엶")
         threading.Thread(target=self._camera_loop, args=(self._cam_gen,), daemon=True).start()
 
     def on_robot_connect(self) -> None:
         with self.lock:
-            if self.estop.latched:
-                self.estop.robot_connected()             # 정지 중: HOME 대신 STOP (재부팅으로 풀린 펌웨어 정지를 다시 걸기)
+            if self.estop.latched or self.estop.prearm_problem():
+                self.estop.robot_connected()             # 정지 중 · 스위치 확인 전 문제: HOME 대신 STOP
+                self._home_pending = not self.estop.latched
+            elif self.estop.allow("HOME") and self.estop.home_blocked:
+                self.task.home_first = True              # 시작 때 스위치 문제가 있었음 → 스스로 움직이지 않고 첫 요청 때 HOME
             elif self.estop.allow("HOME"):
                 self.task._send("HOME")
             else:
@@ -1532,6 +1656,7 @@ class Runtime:
             snap["tray_slot"] = self.tray_slot if self.tray_slot in self.views else None
             snap["palm_roi"] = list(self.palm_roi)
             snap["background"] = "receive" if self.recv_bg is not None else ("manual" if self.manual_bg is not None else "none")
+            snap["checks"] = health_checks(snap)
             return snap
 
     CAPTURE_DIR = ROOT / "data" / "captures"

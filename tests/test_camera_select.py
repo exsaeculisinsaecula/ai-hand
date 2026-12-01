@@ -184,7 +184,8 @@ class CameraWatchdogTests(unittest.TestCase):
         self.assertEqual(rt._cam_gen, 1)
         self.assertEqual(started, [(1,)])
         self.assertIsNone(rt.jpeg)
-        self.assertIn("영상을 보내지 않아", rt.cam_error)
+        self.assertIn("영상이 멈춰", rt.cam_error)
+        self.assertIn("연결 끊김", rt.cam_error)
 
     def test_healthy_or_off_camera_is_left_alone(self):
         rt = make_runtime(None)
@@ -296,11 +297,22 @@ class AutoCamTests(MultiCamTests):
         self.rt.split = 1
 
     def test_missing_hand_camera_takes_first_found_and_rest_fill_tiles(self):
-        notes = self.rt.auto_place([0, 2, 3])                   # 손 카메라(1번)가 없음
-        self.assertEqual(self.rt.camera_index, 0)
+        notes = self.rt.auto_place([0, 2, 3])                   # 기본 카메라(1번)가 없음
+        self.assertEqual(self.rt.camera_index, 2)               # 0번(내장 등)은 다른 카메라가 있으면 쓰지 않음
         self.assertEqual(self.rt.split, 1)                      # 분할은 그대로 (탭으로 하나씩)
-        self.assertEqual(sorted(v.src for v in self.rt.views.values()), [2, 3])
-        self.assertTrue(any("손 카메라" in n for n in notes))
+        self.assertEqual(sorted(v.src for v in self.rt.views.values()), [3])
+        self.assertTrue(any("기본 카메라" in n for n in notes))
+
+    def test_camera_1_is_preferred_and_0_only_when_alone(self):
+        self.rt.camera_index = 5
+        self.rt.auto_place([0, 1, 2])
+        self.assertEqual(self.rt.camera_index, 1)
+        self.assertNotIn(0, [v.src for v in self.rt.views.values()])
+
+    def test_camera_0_used_when_it_is_the_only_one(self):
+        self.rt.camera_index = 5
+        self.rt.auto_place([0])
+        self.assertEqual(self.rt.camera_index, 0)
 
     def test_working_hand_camera_is_kept(self):
         self.rt.auto_place([1, 4])

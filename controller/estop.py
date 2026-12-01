@@ -454,6 +454,12 @@ class EStop:
         self._lock = threading.RLock()
 
         self.latched = False
+        # 시작 직후에는 스위치를 한 번 '정상(풀림)'으로 확인하기 전까지 정지 창(잠금)을 걸지 않는다.
+        # 그동안 로봇 명령은 allow() 가 막고, 이유는 기록 · 알람 줄 · 상태 점검 창으로 알린다.
+        self.armed = False
+        self.home_blocked = False             # 시작할 때 버튼이 눌려 있다가 풀림 → 로봇을 스스로 움직이지 않음
+        self._open_before_arm = False
+        self._prearm_key = ""
         self.sources: set[str] = set()
         self.reason = ""
         self.tripped_at = 0.0
@@ -503,8 +509,36 @@ class EStop:
             except Exception as exc:              # 감시 코드 자체의 오류도 정지로
                 self._drop_device()
                 self._set_input("fault", f"감시 코드 오류 ({exc.__class__.__name__}) — 프로그램을 다시 시작하십시오. 계속되면 터미널에 나온 내용을 개발자에게 보내 주십시오")
-                self.trip("fault", f"비상정지 감시 오류 ({exc.__class__.__name__}) — 안전을 위해 정지했습니다")
+                self._problem("fault", f"비상정지 감시 오류 ({exc.__class__.__name__}) — 안전을 위해 정지했습니다")
                 self.sleep(0.2)
+
+    # ---- 시작 확인 (정지 창 없이) ----
+    def _problem(self, source: str, detail: str) -> None:
+        """스위치 · 회로 문제. 한 번 정상으로 확인된 뒤(armed)라면 정지 잠금, 시작 직후라면 잠그지 않고 알리기만 한다.
+
+        시작 직후에도 로봇은 움직이지 않는다: allow() 가 '회로 정상' 전에는 모든 동작 명령을 막는다.
+        """
+        if self.armed:
+            self.trip(source, detail)
+            return
+        self._open_before_arm = True                  # 확인 전 문제가 있었음 → 확인돼도 로봇을 스스로 움직이지 않음
+        key = f"{self.input}|{self.input_detail}"
+        if key != self._prearm_key:                   # 같은 내용은 한 번만 기록 (다시 찾기마다 쌓이지 않게)
+            self._prearm_key = key
+            self._send_stop()                         # 이전 실행의 동작이 남아 있어도 멈춤 (창은 띄우지 않음)
+            self.log("SYS", f"[비상정지] 스위치 확인 전 — {self.input_detail}. 확인될 때까지 로봇 명령은 막힙니다")  # 알람 줄은 따로 표시 (연결되면 저절로 사라짐)
+
+    def _arm(self) -> None:
+        """스위치가 처음으로 '풀림 · 회로 정상'으로 확인됨 → 이제부터 문제가 생기면 정지 잠금."""
+        if self.armed:
+            return
+        self.armed = True
+        self._prearm_key = ""
+        if self._open_before_arm:
+            self.home_blocked = True
+            self.log("SYS", "[비상정지] 스위치가 정상으로 확인돼 감시를 시작합니다 — 로봇은 스스로 움직이지 않습니다. 요청하면 그때 움직입니다")
+        else:
+            self.log("SYS", "[비상정지] 스위치 정상 확인 — 감시를 시작합니다")
 
     # ---- 정지 잠금 ----
     def trip(self, source: str, detail: str) -> None:
@@ -573,6 +607,8 @@ class EStop:
         if self.latched:
             return f"비상정지 중 ({self.reason or '정지'}) — 주변을 확인한 뒤 [정지 해제 · 대기 복귀]를 누르십시오"
         if self.cfg and self.input != "closed":
+            if self.input_detail and self.input not in ("checking", "closed"):
+                return f"비상정지 스위치를 아직 확인하지 못했습니다 ({INPUT_KO.get(self.input, self.input)}: {self.input_detail})"
             return "비상정지 스위치 회로를 아직 확인하지 못했습니다 — 스위치 연결을 확인하고 잠시 기다리십시오"
         return ""
 
@@ -602,9 +638,16 @@ class EStop:
                 return line == "ACK"
             return False
 
+    def prearm_problem(self) -> bool:
+        """시작 뒤 아직 스위치를 정상으로 확인하지 못했고, 지금 문제(없음 · 열림 · 이상)가 보임."""
+        return bool(self.cfg) and not self.armed and self.input in ("absent", "open", "fault")
+
     def robot_connected(self) -> None:
-        """로봇 USB 가 (다시) 연결됨 — 정지 중이면 STOP 부터."""
+        """로봇 USB 가 (다시) 연결됨 — 정지 중이면 STOP 부터. 확인 전 문제가 있어도 STOP (창은 없음)."""
         with self._lock:
+            if not self.latched and self.prearm_problem():
+                self._send_stop()
+                return
             if self.latched:
                 self.robot_ack = False
                 self._send_stop()
@@ -612,7 +655,7 @@ class EStop:
 
     def watchdog(self) -> None:
         """작업 루프가 주기적으로 부름: 감시 스레드가 멈췄으면 정지."""
-        if self.cfg and self._thread is not None and self.clock() - self._last_cycle > self.WATCHDOG_S:
+        if self.armed and self.cfg and self._thread is not None and self.clock() - self._last_cycle > self.WATCHDOG_S:
             self._set_input("fault", "비상정지 감시가 0.8초 넘게 멈췄습니다 — PC 가 너무 바쁘거나 멈춘 것입니다. "
                                      "무거운 프로그램을 닫고, 계속되면 프로그램을 다시 시작하십시오. 계속되면 터미널에 나온 내용을 개발자에게 보내 주십시오")
             self.trip("watchdog", "비상정지 감시가 응답하지 않습니다 — 안전을 위해 정지")
@@ -673,18 +716,18 @@ class EStop:
             if p is None:
                 self._set_input("absent", f"{self.dev_ko}({self.cfg.get('desc') or self.cfg.get('port')})를 찾을 수 없습니다 — "
                                           f"{self._check_hint()}")
-                self.trip("device", f"비상정지 스위치 {self.dev_ko}가 연결되지 않았습니다")
+                self._problem("device", f"비상정지 스위치 {self.dev_ko}가 연결되지 않았습니다")
                 return
             try:
                 dev = self.opener(p["port"])
             except GpioWiringError as exc:               # 배선이 방식과 다름 — 출력하지 않고 정지
                 self._set_input("fault", str(exc))
-                self.trip("device", "비상정지 GPIO 배선이 실행 방식과 맞지 않습니다 — 출력을 멈췄습니다")
+                self._problem("device", "비상정지 GPIO 배선이 실행 방식과 맞지 않습니다 — 출력을 멈췄습니다")
                 return
             except Exception as exc:
                 where = "GPIO" if self.is_gpio else p["port"]
                 self._set_input("absent", f"{where} 를 열 수 없습니다 ({exc.__class__.__name__}) — {self._check_hint()}")
-                self.trip("device", f"비상정지 스위치 {self.dev_ko}를 열 수 없습니다")
+                self._problem("device", f"비상정지 스위치 {self.dev_ko}를 열 수 없습니다")
                 return
             self.device, self.port_now = dev, p["port"]
             self.checker = self._checker(dev, self.cfg["out"], self.cfg["in"], float(self.cfg.get("settle_s", 0.04)))
@@ -696,7 +739,7 @@ class EStop:
         except Exception as exc:
             self._drop_device()
             self._set_input("absent", f"{self.dev_ko} 분리 · 오류 ({exc.__class__.__name__}) — {self._check_hint()}")
-            self.trip("device", f"비상정지 스위치 {self.dev_ko}가 분리됐거나 읽을 수 없습니다")
+            self._problem("device", f"비상정지 스위치 {self.dev_ko}가 분리됐거나 읽을 수 없습니다")
             return
         self.cycles += 1
         with self._lock:
@@ -706,6 +749,7 @@ class EStop:
                 self.latency_ms = round(lat * 1000, 1)
                 if self.input != "closed" and self._oks >= self.CLOSE_AFTER_OKS:
                     self._set_input("closed", "버튼 풀림 · 회로 정상")
+                    self._arm()
                 if self.input == "closed" and self._ok_since is None:
                     self._ok_since = self.clock()
             else:
@@ -715,7 +759,7 @@ class EStop:
                 if self._fails >= self.TRIP_AFTER_FAILS:
                     self._set_input("open", "회로 열림 — 버튼이 눌렸거나 배선이 끊겼습니다. 버튼을 돌려서 풀고, "
                                            "풀려 있는데도 그대로면 버튼 배선을 확인하십시오")
-                    self.trip("button", "비상정지 버튼이 눌렸습니다 (또는 배선 끊김)")
+                    self._problem("button", "비상정지 버튼이 눌렸습니다 (또는 배선 끊김)")
 
     def _checker(self, dev, out_line: str, in_line: str, settle_s: float):
         if out_line == "gnd":                            # GND 방식: 읽기만
@@ -767,8 +811,10 @@ class EStop:
 
     def unpair(self) -> tuple[bool, str]:
         with self._lock:
-            if not self.latched:
+            if not self.latched and self.armed:          # 확인 전(시작 직후)에는 로봇 명령이 막혀 있어 바로 지울 수 있음
                 return False, "로봇이 정지된 상태에서만 등록을 지울 수 있습니다 — 먼저 비상정지를 누르십시오"
+            if not self.armed:                          # 확인 전에 지움 (버튼이 눌려 있을 수도 있음) → 로봇은 스스로 움직이지 않음
+                self.home_blocked = True
             self.cfg = None
             self._drop_device()
             self._set_input("unpaired", "비상정지 스위치가 등록되지 않았습니다")
@@ -902,6 +948,7 @@ class EStop:
         self.checker = self._checker(dev, c["out"], c["in"], settle)
         self._fails, self._oks = 0, self.CLOSE_AFTER_OKS
         self._set_input("closed", "버튼 풀림 · 회로 정상")
+        self.armed = True                                # 등록 중에는 이미 정지 잠금 — 등록 뒤부터 감시
         self._ok_since = self.clock()
         self.on_save(cfg)
         lines = f"{line_ko(c['out'])}→{line_ko(c['in'])}"
@@ -950,6 +997,7 @@ class EStop:
                 "kind": self.kind,
                 "wiring": self.wiring_hint(),
                 "latched": self.latched,
+                "armed": self.armed or not self.cfg,
                 "reason": self.reason,
                 "sources": sorted(self.sources),
                 "since_s": round(self.clock() - self.tripped_at, 1) if self.latched else None,

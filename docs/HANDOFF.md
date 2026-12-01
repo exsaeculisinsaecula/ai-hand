@@ -116,9 +116,9 @@ python handover_app.py              # 대시보드가 Ollama 를 자동으로 �
   ```powershell
   pip install -r vlm_go/requirements.txt -r vlm_go/requirements-voice.txt
   cd vlm_go
-  python vlm_go.py --dry --camera 0                 # 판단만 (Enter = 음성, 글자 입력도 됨)
+  python vlm_go.py --dry --camera 1                 # 판단만 (Enter = 음성, 글자 입력도 됨)
   python vlm_go.py --install                        # 팀원 펌웨어(5-go) 설치 (대시보드도 같은 펌웨어)
-  python vlm_go.py --camera 0                       # 보이면 GO → 손 쥐었다 폄
+  python vlm_go.py --camera 1                       # 보이면 GO → 손 쥐었다 폄
   ```
   - 2026-11-24 이 PC 시험: 글자 입력 · 음성(Whisper 가 문장을 그대로 받아씀, 1.4초) · micro:bit 자동 탐색(COM4) · `--install` · 실제 로봇 GO(`DONE,GO`) 모두 통과.
   - 대시보드와 동시에 쓰지 말 것 (micro:bit·카메라를 한 프로그램만 열 수 있음).
@@ -173,7 +173,7 @@ python handover_app.py --mock                   # 로봇 없이 대시보드 흐
   | 못 잡는 고장 | 신호선이 GND 에 닿음 (늘 LOW = '풀림'으로 보임) | 없음 (고착 · 끊김 모두 정지) |
   | 등록 | 필요 없음 — 옵션으로 핀을 주면 바로 감시 | [스위치 등록] ①②③ 후 감시 |
   - 두 방식 모두 정지 잠금 · GuardedLink · 해제 조건(버튼 풀림 + 0.5초 정상 + 작업자 해제) · 대시보드 표시가 어댑터 방식과 같다.
-  - `--mock` 과 함께 쓰면 로봇만 모의이고 버튼은 실제 GPIO 를 읽는다 (예: `python handover_app.py --mock --no-vlm --no-browser --camera 0 --estop-gpio-input 17`). 모의 실행은 설정을 저장하지 않는다.
+  - `--mock` 과 함께 쓰면 로봇만 모의이고 버튼은 실제 GPIO 를 읽는다 (예: `python handover_app.py --mock --no-vlm --no-browser --camera 1 --estop-gpio-input 17`). 모의 실행은 설정을 저장하지 않는다.
   - [스위치 등록]을 하면 `kind: gpio_input` / `kind: gpio` 로 저장되고, 다음부터는 옵션 없이도 같은 핀으로 감시한다.
   - 루프 방식은 출력하기 전에 출력 핀이 GND 에 묶여 있는지(= GND 방식 배선) 확인하고, 묶여 있으면 출력하지 않고 '회로 이상'으로 정지한다. 버튼이 눌린 채 시작하면 이 확인이 통하지 않으므로 루프 배선에는 1kΩ 을 반드시 넣는다.
   - GPIO 옵션을 주면 시작하기 전에 GPIO 를 쓸 수 있는지 확인하고, 못 쓰면 이유를 터미널에 쓰고 바로 끝난다 (종료 코드 2).
