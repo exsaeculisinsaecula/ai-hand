@@ -24,7 +24,8 @@ import webbrowser
 import cv2
 import numpy as np
 
-from controller.estop import EStop, GuardedLink, MockSwitchWorld, SerialLoopDevice, list_serial_ports
+from controller.estop import EStop, GpioLoopDevice, GuardedLink, MockSwitchWorld, SerialLoopDevice, gpio_setup, \
+    list_serial_ports, parse_gpio_pins
 from controller.handover import HandoverTask
 from vision.parts import LABEL_KO, LABELS, PartClassifier, PartResult, YoloParts, detect_change, find_balls, \
     hand_zone_from_motion
@@ -472,18 +473,30 @@ class Runtime:
     DEFAULT_ROI = (0.30, 0.22, 0.70, 0.78)       # 쥘 자리: 화면 가운데 넉넉한 사각형
 
     def __init__(self, link, camera_index: int, model_path: Path | None = None, conf: float = 0.35, vlm=None,
-                 tray_roi: tuple | None = None):
+                 tray_roi: tuple | None = None, estop_gpio: tuple[int, int] | None = None):
         self.tray_roi = tray_roi                    # 쟁반 영역(정규화). 없으면 '손 영역 밖 전체'를 쟁반으로 봄
         self.link = link
         # 비상정지: 물리 버튼 감시 + 잠금. 작업(task)은 GuardedLink 를 거쳐서만 로봇에 명령한다.
         self._mock_switch = MockSwitchWorld() if getattr(link, "is_mock", False) else None
         self._home_pending = False
-        self.estop = EStop(link, cfg=None if self._mock_switch else self.read_settings().get("estop"),
-                           log=lambda d, t: self.task._log(d, t),
-                           lister=self._mock_switch.lister if self._mock_switch else list_serial_ports,
-                           opener=self._mock_switch.opener if self._mock_switch else SerialLoopDevice,
+        es_cfg, es_note = None if self._mock_switch else self.read_settings().get("estop"), ""
+        gpio = None if self._mock_switch else estop_gpio
+        if gpio is None and es_cfg and es_cfg.get("kind") == "gpio":     # 지난번에 GPIO 로 등록 → 같은 핀으로 감시
+            try:
+                gpio = (GpioLoopDevice.pin(es_cfg["out"]), GpioLoopDevice.pin(es_cfg["in"]))
+            except (KeyError, ValueError):
+                es_cfg = None
+        if gpio:
+            es_kw = gpio_setup(*gpio)                 # 라즈베리 파이 GPIO 두 핀 (출력 → NC 접점 → 입력)
+            if es_cfg and (es_cfg.get("kind") != "gpio" or (es_cfg.get("out"), es_cfg.get("in")) != es_kw["line_pairs"][0]):
+                es_cfg, es_note = None, "비상정지 감시를 GPIO 로 바꿨습니다 — [스위치 등록]으로 버튼을 다시 확인하십시오"
+        elif self._mock_switch:
+            es_kw = {"lister": self._mock_switch.lister, "opener": self._mock_switch.opener}
+        else:
+            es_kw = {"lister": list_serial_ports, "opener": SerialLoopDevice}
+        self.estop = EStop(link, cfg=es_cfg, log=lambda d, t: self.task._log(d, t),
                            exclude_ports=lambda: {getattr(link, "port", "")} - {"", "mock"},
-                           on_save=self._save_estop, mock_world=self._mock_switch)
+                           on_save=self._save_estop, mock_world=self._mock_switch, **es_kw)
         self.task = HandoverTask(GuardedLink(link, self.estop), vlm=vlm)
         self.task.frame_source = lambda: self.frame           # VLM 확인용 현재 프레임
         self.task.palm_crop = self._palm_crop                  # VLM 에 보여 줄 손 영역 사진
@@ -534,6 +547,11 @@ class Runtime:
         self.palm_roi = self._load_roi()
         self._load_settings()
         self.estop.start()
+        if es_note:
+            self.task._log("ERR", f"[비상정지] {es_note}")
+        if self.estop.kind == "gpio":
+            o, i = self.estop.line_pairs[0]
+            self.task._log("SYS", f"비상정지 감시: 라즈베리 파이 {o.upper()} → NC 접점 → {i.upper()} (BCM 번호)")
         if not self.estop.cfg:
             self.task._log("SYS", "비상정지 스위치 미등록 — 화면의 [비상 정지]·Space 와 micro:bit A+B 만 쓸 수 있습니다")
         self.recv_bg = None
@@ -1735,9 +1753,16 @@ def main() -> None:
     ap.add_argument("--view", action="append", default=[], metavar="SRC",
                     help="분할 화면 2·3·4번 칸 카메라 (웹캠 번호 또는 사진·영상 경로, 여러 번 가능)")
     ap.add_argument("--tray-view", type=int, default=None, help="쟁반으로 쓸 칸 번호 (2~4)")
+    ap.add_argument("--estop-gpio", default="", metavar="OUT,IN",
+                    help="라즈베리 파이 GPIO 로 비상정지 버튼 감시 (BCM 번호, 예: 17,27). "
+                         "생략하면 USB-시리얼 어댑터 방식 (지난번 GPIO 로 등록했다면 그 핀)")
     ap.add_argument("--http-port", type=int, default=8090)
     ap.add_argument("--no-browser", action="store_true")
     a = ap.parse_args()
+    try:
+        estop_gpio = parse_gpio_pins(a.estop_gpio) if a.estop_gpio else None
+    except ValueError as exc:
+        ap.error(str(exc))
 
     link = MockLink() if a.mock else RobotLink(port_hint=a.port)
     vlm = None
@@ -1747,7 +1772,7 @@ def main() -> None:
     tray_roi = tuple(float(v) for v in a.tray_roi.split(",")) if a.tray_roi else None
     if a.camera is None:
         a.camera = int(Runtime.read_settings().get("camera_index", 1))
-    rt = Runtime(link, a.camera, model_path=a.model, conf=a.conf, vlm=vlm, tray_roi=tray_roi)
+    rt = Runtime(link, a.camera, model_path=a.model, conf=a.conf, vlm=vlm, tray_roi=tray_roi, estop_gpio=estop_gpio)
     if a.view:
         rt.view_order = ["hand", "2", "3", "4"]
         rt.set_split(max(rt.split, len(a.view[: MAX_VIEWS - 1]) + 1))
