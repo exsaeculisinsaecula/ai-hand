@@ -25,7 +25,7 @@ import cv2
 import numpy as np
 
 from controller.estop import EStop, GuardedLink, MockSwitchWorld, SerialLoopDevice, gpio_input_cfg, gpio_input_setup, \
-    gpio_pin, gpio_setup, list_serial_ports, parse_gpio_pin, parse_gpio_pins
+    gpio_pin, gpio_setup, gpio_unavailable, list_serial_ports, parse_gpio_pin, parse_gpio_pins
 from controller.handover import HandoverTask
 from vision.parts import LABEL_KO, LABELS, PartClassifier, PartResult, YoloParts, detect_change, find_balls, \
     hand_zone_from_motion
@@ -40,6 +40,23 @@ def firmware_version() -> str:
     import re
     m = re.search(r'FW_VERSION\s*=\s*"([^"]+)"', FIRMWARE.read_text(encoding="utf-8"))
     return m.group(1) if m else "?"
+
+
+def port_hint(exc: Exception) -> str:
+    """micro:bit 포트를 열거나 쓰지 못했을 때 작업자가 할 일."""
+    t = str(exc)
+    if isinstance(exc, PermissionError) or any(k in t for k in ("Permission denied", "Access is denied", "액세스")):
+        return ("다른 프로그램(vlm_go.py · 시리얼 모니터 · Mu 편집기 등)이 micro:bit 포트를 쓰고 있으면 닫으십시오. "
+                "Linux · 라즈베리 파이에서는 sudo usermod -aG dialout $USER 를 실행한 뒤 다시 로그인하십시오")
+    return ("USB 를 다시 꽂고, 다른 프로그램(vlm_go.py · 시리얼 모니터 등)이 micro:bit 포트를 쓰고 있지 않은지 확인하십시오. "
+            "자동으로 다시 시도합니다")
+
+
+def vlm_off_hint(vlm) -> str:
+    """VLM 을 쓸 수 없을 때 작업자가 할 일."""
+    if vlm is None:
+        return "VLM 을 끈 채(--no-vlm) 실행했습니다. 쓰려면 --no-vlm 을 빼고 다시 실행하십시오"
+    return getattr(vlm, "status_note", "") or "Ollama 를 켜십시오 (ollama serve)"
 
 
 class RobotLink:
@@ -122,7 +139,7 @@ class RobotLink:
                 pass
         self.ser = None
         if self.status != "disconnected":
-            self.log("ERR", f"로봇 연결 끊김 ({why})")
+            self.log("ERR", f"로봇 연결 끊김 ({why}) — micro:bit USB 케이블 · 허브를 확인하십시오. 다시 꽂으면 자동으로 연결됩니다")
         self.status = "disconnected"
         self.port = ""
         if why == "USB 분리":
@@ -179,7 +196,7 @@ class RobotLink:
         try:
             ser = self._open(port)
         except Exception as exc:
-            self.log("ERR", f"펌웨어 설치: 포트 열기 실패 ({exc})")
+            self.log("ERR", f"펌웨어 설치: {port} 포트를 열 수 없습니다 ({exc}) — {port_hint(exc)}")
             return False
         try:
             # 1) 실행 중인 프로그램 중단 → 일반 REPL 프롬프트 확인
@@ -191,14 +208,17 @@ class RobotLink:
                 if b">>>" in got:
                     break
             if b">>>" not in got:
-                self.log("ERR", "펌웨어 설치: 프로그램을 멈추지 못했습니다 (REPL 프롬프트 없음)")
+                self.log("ERR", "펌웨어 설치: micro:bit 에서 돌던 프로그램을 멈추지 못했습니다 (REPL 응답 없음) — "
+                                 "micro:bit 뒷면 리셋 버튼을 누르거나 USB 를 다시 꽂으십시오. 계속되면 MicroPython 이 아닌 "
+                                 "프로그램(MakeCode 등)이 들어 있는 것이니 python.microbit.org 에서 MicroPython 을 먼저 올리십시오")
                 return False
             # 2) raw REPL 진입
             ser.reset_input_buffer()
             ser.write(b"\x01")
             time.sleep(0.2)
             if b"raw REPL" not in ser.read(512):
-                self.log("ERR", "펌웨어 설치: raw REPL 진입 실패")
+                self.log("ERR", "펌웨어 설치: micro:bit 가 설치 모드(raw REPL)로 들어가지 않았습니다 — "
+                                 "USB 를 다시 꽂으십시오. 연결되면 자동으로 다시 설치합니다")
                 return False
             # 3) main.py 쓰기 (작은 조각으로 나눠 전송)
             code = FIRMWARE.read_bytes()
@@ -212,7 +232,8 @@ class RobotLink:
             while time.monotonic() < deadline and b"\x04>" not in resp:
                 resp += ser.read(512)
             if not resp.startswith(b"OK") or b"Error" in resp:
-                self.log("ERR", f"펌웨어 설치: 쓰기 실패 {resp[:80]!r}")
+                self.log("ERR", f"펌웨어 설치: 파일 쓰기 실패 {resp[:80]!r} — USB 가 불안정하거나 micro:bit 저장 공간이 부족합니다. "
+                                 "USB 를 다시 꽂고, 계속되면 대시보드를 끈 뒤 vlm_go 폴더에서 python vlm_go.py --install 로 직접 설치하십시오")
                 return False
             # 4) raw REPL 종료 + 소프트 리셋 → 새 main.py 실행
             ser.write(b"\x02")
@@ -221,7 +242,7 @@ class RobotLink:
             time.sleep(2.5)
             return True
         except Exception as exc:
-            self.log("ERR", f"펌웨어 설치 중 오류: {exc}")
+            self.log("ERR", f"펌웨어 설치 중 오류: {exc} — {port_hint(exc)}")
             return False
         finally:
             try:
@@ -249,7 +270,8 @@ class RobotLink:
                     self.log("SYS", f"펌웨어 v{want} 설치 완료")
                 elif self._install_tries >= 2:
                     self._install_block_until = time.monotonic() + 60
-                    self.log("ERR", "펌웨어 자동 설치 실패 — 60초 뒤 다시 시도합니다 (기존 펌웨어로 계속 연결)")
+                    self.log("ERR", "펌웨어 자동 설치 실패 — 60초 뒤 다시 시도합니다 (기존 펌웨어로 계속 연결). "
+                                     "직접 설치하려면 대시보드를 끈 뒤 vlm_go 폴더에서 python vlm_go.py --install 을 실행하십시오")
             if ver != want:
                 self.fw_warning = f"펌웨어 v{ver or '?'} (최신 v{want} 아님)"
             else:
@@ -264,7 +286,7 @@ class RobotLink:
             if self.on_connect:
                 self.on_connect()
         except Exception as exc:
-            self.log("ERR", f"로봇 연결 실패: {exc}")
+            self.log("ERR", f"로봇 연결 실패 ({port}): {exc} — {port_hint(exc)}")
             self._drop("연결 실패")
 
     def _loop(self) -> None:
@@ -308,7 +330,8 @@ class RobotLink:
                 self._hb_pending = False
             if now - self.last_rx > self.NO_RESPONSE_S and self.status == "connected":
                 self.status = "no_response"
-                self.log("ERR", "로봇이 응답하지 않습니다 (전원 · 케이블 확인)")
+                self.log("ERR", "로봇이 응답하지 않습니다 — micro:bit 전원 · USB 케이블을 확인하십시오. "
+                                 "micro:bit 가 멈췄다면 뒷면 리셋 버튼을 누르십시오")
 
 
 class MockLink:
@@ -417,7 +440,8 @@ class ViewCam:
             if kind is None:
                 kind, src = self._open()
                 if kind is None:
-                    self.error = "꺼 둔 카메라입니다" if self.off() else f"카메라 {self.src}번이 연결되지 않았습니다"
+                    self.error = ("꺼 둔 카메라입니다 — 칸의 [켜기]를 누르십시오" if self.off() else
+                                  f"카메라 {self.src}번이 연결되지 않았습니다 — USB 웹캠을 꽂거나 칸 아래 목록에서 다른 카메라를 고르십시오")
                     self.frame = self.jpeg = None
                     time.sleep(2.0)
                     continue
@@ -519,7 +543,7 @@ class Runtime:
                     self.task._log("SYS", f"VLM 연결됨: {vlm.model} ({vlm.url}) — 문장 이해 + 손 위·쟁반 색은 팀원 ask_vlm")
                 else:                               # 처음부터 꺼져 있으면 조용히, 쓰다가 끊기면 알람
                     self.task._log("ERR" if seen_online[0] else "SYS",
-                                   f"VLM 꺼짐: {vlm.status_note} — 단어 규칙·색 규칙으로 동작")
+                                   f"VLM 꺼짐 — 단어 규칙·색 규칙으로 동작합니다. {vlm_off_hint(vlm)}")
             vlm.start_monitor(on_change=_vlm_changed)
         self.camera_index = camera_index
         self._cam_switch = False
@@ -576,7 +600,7 @@ class Runtime:
     # ---- 분할 화면 ----
     def set_view(self, slot: int, src) -> dict:
         if not 2 <= slot <= MAX_VIEWS:
-            return {"ok": False, "reply": "칸 번호가 잘못됐습니다"}
+            return {"ok": False, "reply": f"칸 번호가 잘못됐습니다 — 1~{MAX_VIEWS} 칸만 고를 수 있습니다"}
         old = self.views.pop(slot, None)
         if old is not None:
             old.stop()
@@ -603,7 +627,7 @@ class Runtime:
     def set_tray_slot(self, slot) -> dict:
         slot = int(slot) if slot not in (None, "", "none") else None
         if slot is not None and slot not in self.views:
-            return {"ok": False, "reply": "먼저 그 칸에 카메라를 고르십시오"}
+            return {"ok": False, "reply": "그 칸에 카메라가 없습니다 — 먼저 칸 아래 목록에서 카메라를 고르십시오"}
         self.tray_slot = None if slot == self.tray_slot else slot          # 같은 칸을 다시 누르면 해제
         self._save_views()
         active = getattr(self.task, "vlm_active", None)
@@ -643,7 +667,7 @@ class Runtime:
     def set_view_order(self, order) -> dict:
         order = [str(x) for x in (order or [])]
         if sorted(order) != ["2", "3", "4", "hand"]:
-            return {"ok": False, "reply": "배치가 잘못됐습니다"}
+            return {"ok": False, "reply": "카메라 배치가 잘못됐습니다 — 화면을 새로 고친 뒤 이름표를 다시 끌어 놓으십시오"}
         self.view_order = order
         self._save_views()
         return {"ok": True, "reply": "카메라 배치를 바꿨습니다"}
@@ -739,7 +763,8 @@ class Runtime:
                     elif last is not None and n is not None and n < last:
                         self.task._log("SYS", "[카메라 자동] 카메라가 빠졌습니다 — 다시 꽂으면 그 칸에 다시 연결됩니다")
                 except Exception as exc:
-                    self.task._log("ERR", f"[카메라 자동] 찾기 오류: {exc.__class__.__name__}")
+                    self.task._log("ERR", f"[카메라 자동] 찾기 오류 ({exc.__class__.__name__}) — 잠시 뒤 다시 찾습니다. "
+                                             "계속되면 [자동]을 끄고 칸에서 카메라를 직접 고르십시오")
             last = n if n is not None else (last if last is not None else -1)
             time.sleep(4.0 if n is not None else 15.0)
 
@@ -822,11 +847,11 @@ class Runtime:
         """VLM 관찰: 무엇인지 · 색 · 개수 · 위치 · 상태 · 주변 · 메모 를 한 번에 (뒤에서, 약 2~3초)"""
         vlm = self.task.vlm
         if vlm is None or not vlm.online:
-            return {"ok": False, "reply": "VLM 이 꺼져 있어 관찰할 수 없습니다"}
+            return {"ok": False, "reply": "VLM 이 꺼져 있어 관찰할 수 없습니다 — " + vlm_off_hint(vlm)}
         if img is None:
-            return {"ok": False, "reply": "카메라 영상이 없습니다"}
+            return {"ok": False, "reply": "카메라 영상이 없습니다 — 카메라가 연결 · 켜져 있는지 확인하십시오"}
         if self._describe_busy:
-            return {"ok": False, "reply": "VLM 이 이미 관찰하는 중입니다"}
+            return {"ok": False, "reply": "VLM 이 이미 관찰하는 중입니다 — 2~3초 뒤 결과가 나오면 다시 누르십시오"}
         self._describe_busy = True
         self.vlm_detail = {"source": source, "busy": True, "fields": (self.vlm_detail or {}).get("fields", {})}
 
@@ -873,9 +898,9 @@ class Runtime:
 
     def start_voice(self, test_file: str = "") -> dict:
         if self._voice is None:
-            return {"ok": False, "reply": self.voice_status.get("msg") or "음성 입력을 준비하는 중입니다"}
+            return {"ok": False, "reply": self.voice_status.get("msg") or "음성 입력을 준비하는 중입니다 — 잠시 뒤 다시 누르십시오"}
         if self.voice_status.get("phase") in ("listening", "transcribing"):
-            return {"ok": False, "reply": "이미 듣는 중입니다"}
+            return {"ok": False, "reply": "이미 듣는 중입니다 — 지금 말씀하십시오"}
         self._voice.test_file = test_file
         self.voice_status = {"phase": "listening", "since": time.time(), "seconds": self.VOICE_SECONDS,
                              "msg": f"듣는 중 — {self.VOICE_SECONDS:g}초 동안 말하십시오"}
@@ -898,19 +923,20 @@ class Runtime:
             st = self.action({"action": "request", "text": text})          # 글자로 입력한 것과 같은 길
             self.voice_status = {"phase": "done", "text": text, "result": st.get("result"), "t": time.time()}
         except Exception as exc:
-            self.voice_status = {"phase": "fail", "msg": f"음성 입력 오류: {exc.__class__.__name__}", "t": time.time()}
-            self.task._log("ERR", f"[음성] 오류: {exc}")
+            self.voice_status = {"phase": "fail", "msg": f"음성 입력 오류 ({exc.__class__.__name__}) — 마이크가 연결됐는지, "
+                                 "이 PC 의 기본 입력 장치가 맞는지 확인하십시오. 글자 입력은 그대로 쓸 수 있습니다", "t": time.time()}
+            self.task._log("ERR", f"[음성] 오류: {exc} — {self.voice_status['msg'].split(' — ', 1)[1]}")
 
     # ---- [손 자동 찾기]: 손을 쥐었다 펴서 움직인 자리 = 로봇 손 → VLM 이 확인 → 손 영역으로 ----
     def locate_hand(self) -> dict:
         if self._locating:
-            return {"ok": False, "reply": "이미 손을 찾는 중입니다"}
+            return {"ok": False, "reply": "이미 손을 찾는 중입니다 — 끝날 때까지 기다리십시오"}
         if self.task.state != "IDLE" or self.task.stopped or self.task._awaiting:
             return {"ok": False, "reply": "대기 중일 때만 찾을 수 있습니다 (로봇이 움직입니다)"}
         if not self.link.connected:
-            return {"ok": False, "reply": "로봇이 연결되지 않았습니다"}
+            return {"ok": False, "reply": "로봇이 연결되지 않았습니다 — micro:bit USB 케이블 · 전원을 확인하십시오"}
         if not self._camera_ok():
-            return {"ok": False, "reply": "손 카메라 영상이 없습니다"}
+            return {"ok": False, "reply": "손 카메라 영상이 없습니다 — 로봇 손을 비추는 카메라를 연결하십시오"}
         self._locating = True
         self.locate_status = {"phase": "moving", "msg": "손을 쥐었다 펴서 위치를 찾는 중"}
         threading.Thread(target=self._locate_hand_run, daemon=True).start()
@@ -944,8 +970,8 @@ class Runtime:
             ok = ok and self._move_and_wait("OPEN")
             f_open2 = self._still_frame()
             if not ok:
-                self.locate_status = {"phase": "fail", "msg": "로봇이 응답하지 않아 찾지 못했습니다"}
-                log("ERR", "[손 자동 찾기] 로봇 응답 없음")
+                self.locate_status = {"phase": "fail", "msg": "로봇이 응답하지 않아 찾지 못했습니다 — 서보 전원 어댑터가 켜졌는지, micro:bit 연결을 확인하십시오"}
+                log("ERR", "[손 자동 찾기] 로봇 응답 없음 — 서보 전원 어댑터가 켜졌는지, micro:bit 연결을 확인하십시오")
                 return
             found = hand_zone_from_motion(f_open, f_grip, f_open2)
             if found is None:
@@ -971,8 +997,8 @@ class Runtime:
                                   "t": time.monotonic()}
             log("SYS", f"[손 자동 찾기] 손 영역 = ({', '.join(f'{float(z):.2f}' for z in zone)}){verdict}")
         except Exception as exc:
-            self.locate_status = {"phase": "fail", "msg": f"찾기 오류: {exc.__class__.__name__}"}
-            log("ERR", f"[손 자동 찾기] 오류: {exc}")
+            self.locate_status = {"phase": "fail", "msg": f"찾기 오류 ({exc.__class__.__name__}) — 다시 시도하거나 [손 영역]으로 직접 지정하십시오"}
+            log("ERR", f"[손 자동 찾기] 오류: {exc} — 다시 시도하거나 [손 영역]으로 직접 지정하십시오")
         finally:
             self._locating = False
 
@@ -1173,7 +1199,7 @@ class Runtime:
                     dets = self.yolo.detect(frame)
                     res = self.yolo.classify(frame, roi=roi, dets=dets)
                 except Exception as exc:
-                    self.task._log("ERR", f"YOLO 추론 오류: {exc}")
+                    self.task._log("ERR", f"YOLO 추론 오류: {exc} — 이번 장면은 건너뜁니다. 계속되면 --model 없이 실행해 색 규칙으로 쓰십시오")
                     dets, res = [], PartResult("none", 0.0, "추론 오류")
             else:
                 if self.task.rebaseline:                 # VLM: '공 없음' → 지금 화면을 빈 손 배경으로
@@ -1455,7 +1481,7 @@ class Runtime:
                 return {"ok": False, "reply": f"{index}번은 꺼 둔 카메라입니다 — 먼저 켜 주십시오"}
             return self.set_view(int(role[4:]), index)
         if role != "hand":
-            return {"ok": False, "reply": "고를 수 없는 칸입니다"}
+            return {"ok": False, "reply": "고를 수 없는 칸입니다 — 화면을 새로 고친 뒤 다시 고르십시오"}
         if index in self.cam_disabled:
             return {"ok": False, "reply": f"{index}번은 꺼 둔 카메라입니다 — 먼저 켜 주십시오"}
         if index == self.camera_index:
@@ -1550,7 +1576,7 @@ class Runtime:
                        else self.set_view_order(p.get("order")) if a == "view_order"
                        else self.set_tray_slot(p.get("slot")))
             except (TypeError, ValueError):
-                out = {"ok": False, "reply": "값이 잘못됐습니다"}
+                out = {"ok": False, "reply": "카메라 칸 설정 값이 잘못됐습니다 — 화면을 새로 고친 뒤 다시 하십시오"}
             st = self.state()
             st["result"] = out
             return st
@@ -1564,7 +1590,7 @@ class Runtime:
                 idx, on = int(p["index"]), bool(p.get("on"))
             except (KeyError, TypeError, ValueError):
                 st = self.state()
-                st["result"] = {"ok": False, "reply": "카메라 번호가 잘못됐습니다"}
+                st["result"] = {"ok": False, "reply": "카메라 번호가 잘못됐습니다 — [다시 찾기]로 목록을 새로 고친 뒤 다시 고르십시오"}
                 return st
             with self.lock:
                 out = self.set_camera_power(idx, on)
@@ -1576,7 +1602,7 @@ class Runtime:
                 role, idx = str(p.get("role", "hand")), int(p["index"])
             except (KeyError, TypeError, ValueError):
                 st = self.state()
-                st["result"] = {"ok": False, "reply": "카메라 번호가 잘못됐습니다"}
+                st["result"] = {"ok": False, "reply": "카메라 번호가 잘못됐습니다 — [다시 찾기]로 목록을 새로 고친 뒤 다시 고르십시오"}
                 return st
             with self.lock:
                 out = self.select_camera(role, idx)
@@ -1632,7 +1658,7 @@ class Runtime:
                     out = {"ok": False, "reply": why}
                     self.task._log("ERR", f"[비상정지] 해제 거절 — {why}")
             elif a in ("learn", "bg", "roi") and not self._camera_ok():
-                out = {"ok": False, "reply": "카메라가 연결되지 않았습니다"}
+                out = {"ok": False, "reply": "카메라가 연결되지 않았습니다 — USB 웹캠을 꽂거나 [카메라 선택]에서 고르십시오"}
             elif a == "learn" and p.get("label") in LABELS:
                 lbl = p["label"]
                 if self.yolo is not None:
@@ -1643,14 +1669,15 @@ class Runtime:
                     out = {"ok": True, "reply": f"{LABEL_KO[lbl]} 사진 저장 (재학습용)"}
                 else:
                     ok = self.frame is not None and self.clf.add_sample(self.frame, lbl, background=self.manual_bg)
-                    out = {"ok": bool(ok), "reply": f"{LABEL_KO[lbl]} 샘플 저장" if ok else "공이 안 보입니다"}
+                    out = {"ok": bool(ok), "reply": f"{LABEL_KO[lbl]} 샘플 저장" if ok else
+                           "손 영역에서 공이 안 보입니다 — 공을 손 영역(점선 상자) 가운데에 놓고 다시 누르십시오"}
                 self.task._log("SYS", f"[데이터] {out['reply']}")
             elif a == "roi":
                 try:
                     ok = self.set_roi(p["x0"], p["y0"], p["x1"], p["y1"])
                 except (KeyError, TypeError, ValueError):
                     ok = False
-                out = {"ok": ok, "reply": "손 영역을 저장했습니다" if ok else "영역이 너무 작습니다"}
+                out = {"ok": ok, "reply": "손 영역을 저장했습니다" if ok else "영역이 너무 작습니다 — 손바닥보다 크게 드래그하십시오"}
                 if ok:
                     self.task._log("SYS", f"손 영역 지정: {self.palm_roi}")
             elif a == "bg_clear":
@@ -1669,7 +1696,7 @@ class Runtime:
                     out = {"ok": True, "reply": f"내려놓기 각도 {ang}°"}
                     self.task._log("SYS", f"내려놓기 손목 각도 → {ang}°")
                 except (TypeError, ValueError):
-                    out = {"ok": False, "reply": "각도 형식이 잘못됐습니다"}
+                    out = {"ok": False, "reply": "각도 형식이 잘못됐습니다 — 0~180 사이 숫자를 넣으십시오"}
             elif a == "bg":
                 if self.frame is not None:
                     self.manual_bg = self.frame.copy()
@@ -1688,9 +1715,10 @@ class Runtime:
                     self.task._send(cmd)
                     out = {"ok": True}
                 elif not cmd:
-                    out = {"ok": False, "reply": "각도 형식이 잘못됐습니다"}
+                    out = {"ok": False, "reply": "각도 형식이 잘못됐습니다 — 0~180 사이 숫자를 넣으십시오"}
                 else:
-                    out = {"ok": False, "reply": "작업 중이거나 정지 상태입니다"}
+                    out = {"ok": False, "reply": "지금은 수동 동작을 보낼 수 없습니다 — 작업 중이면 끝나거나 [취소]한 뒤, "
+                                               "정지 중이면 [정지 해제 · 대기 복귀] 뒤 다시 누르십시오"}
         st = self.state()
         st["result"] = out
         return st
@@ -1781,11 +1809,17 @@ def main() -> None:
     a = ap.parse_args()
     try:
         if a.estop_gpio and a.estop_gpio_input is not None:
-            raise ValueError("--estop-gpio 와 --estop-gpio-input 은 함께 쓸 수 없습니다 (배선이 다릅니다)")
+            raise ValueError("--estop-gpio 와 --estop-gpio-input 은 함께 쓸 수 없습니다 (배선이 다릅니다) — 실제 배선에 맞는 하나만 쓰십시오")
         estop_gpio = parse_gpio_pins(a.estop_gpio) if a.estop_gpio else None
         estop_gpio_input = parse_gpio_pin(a.estop_gpio_input) if a.estop_gpio_input is not None else None
     except ValueError as exc:
         ap.error(str(exc))
+    if estop_gpio is not None or estop_gpio_input is not None:
+        # GPIO 를 못 쓰는 PC 에서 띄우면 정지가 풀리지 않는 화면만 남으므로, 시작하기 전에 이유를 알리고 끝낸다
+        problem = gpio_unavailable()
+        if problem:
+            print(f"[비상정지] {problem}", file=sys.stderr)
+            sys.exit(2)
 
     link = MockLink() if a.mock else RobotLink(port_hint=a.port)
     vlm = None

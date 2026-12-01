@@ -41,6 +41,25 @@ STEPS = ("IDLE", "REQUEST", "RECEIVE", "VERIFY", "GRIP", "PLACE", "HOME")
 STEP_KO = {"IDLE": "대기", "REQUEST": "요청", "RECEIVE": "받기", "VERIFY": "확인",
            "GRIP": "잡기", "PLACE": "내려놓기", "HOME": "복귀"}
 IDLE_MSG = "대기 중 — 받을 공(빨간 / 파란 / 초록)을 입력하십시오."
+VLM_NO_REPLY_FIX = "계속되면 Ollama 가 켜져 있는지(ollama serve), gemma3:4b 를 받았는지(ollama pull gemma3:4b) 확인하십시오"
+
+# micro:bit 펌웨어(vlm_go/microbit_go.py)의 오류 응답 → (이유, 해결 방법)
+ROBOT_ERRORS = {
+    "ERR,ARG": ("명령 값이 잘못됐습니다",
+                "펌웨어가 대시보드와 다른 버전일 수 있습니다. 대시보드를 다시 켜면 펌웨어를 자동으로 맞춥니다"),
+    "ERR,UNKNOWN": ("펌웨어가 모르는 명령입니다",
+                    "micro:bit 펌웨어가 예전 버전입니다. 대시보드를 다시 켜면 자동으로 설치합니다"),
+    "ERR,ABORTED": ("동작이 중간에 멈췄습니다 (STOP 또는 보드 A+B)", "주변을 확인한 뒤 [대기 복귀]를 누르십시오"),
+    "ERR,STOPPED": ("micro:bit 가 정지 상태입니다 (보드 A+B 비상정지)",
+                    "주변을 확인한 뒤 [정지 해제 · 대기 복귀]를 누르십시오"),
+    "ERR,GRIP": ("잡기에 실패했습니다", "공이 손바닥 가운데에 있는지 확인하고 다시 요청하십시오"),
+    "ERR,EMPTY": ("손에 공이 없습니다", "공을 손 영역에 올린 뒤 다시 요청하십시오"),
+}
+
+
+def robot_error_help(raw: str) -> tuple[str, str]:
+    return ROBOT_ERRORS.get(raw.strip(), ("로봇이 알 수 없는 오류를 보냈습니다",
+                                          "[대기 복귀]를 누르고, 계속되면 micro:bit 뒷면 리셋 버튼을 누르십시오"))
 
 
 class HandoverTask:
@@ -121,7 +140,8 @@ class HandoverTask:
     def _send(self, cmd: str, wait: bool = True) -> bool:
         if self.link.send(cmd) is False:
             why = getattr(self.link, "block_reason", "")       # GuardedLink: 비상정지로 막힘
-            self._log("ERR", f"{cmd} 차단 — {why}" if why else f"{cmd} 전송 실패 — 로봇 미연결")
+            self._log("ERR", f"{cmd} 차단 — {why}" if why else
+                      f"{cmd} 전송 실패 — 로봇이 연결되지 않았습니다. micro:bit USB 케이블 · 전원을 확인하십시오")
             return False
         self._log("TX", cmd)
         self._start_motion(cmd)
@@ -154,7 +174,7 @@ class HandoverTask:
             self._enter("IDLE", f"{name} 전달 완료 — 다음 공을 입력하십시오", "pass")
         else:
             self.fail_count += 1
-            self._log("ERR", f"{name} 전달 실패 — {note}")
+            self._log("ERR", f"{name} 전달 실패 — {note}. 손에 남은 공을 꺼낸 뒤 다시 요청하십시오")
             self._enter("IDLE", f"{name}이 손에 남아 있습니다 — 꺼낸 뒤 다시 요청하십시오", "warn")
         self.target = None
         self._cycle_t0 = None
@@ -230,9 +250,9 @@ class HandoverTask:
         if target is None:
             return {"ok": False, "reply": reply, "info": info}
         if self.stopped:
-            return {"ok": False, "reply": "비상 정지 중입니다. 대기 복귀 후 다시 요청하십시오."}
+            return {"ok": False, "reply": "비상 정지 중이라 요청을 받을 수 없습니다 — 주변을 확인하고 [정지 해제 · 대기 복귀]를 누른 뒤 다시 요청하십시오."}
         if self.state != "IDLE" or self._awaiting:
-            return {"ok": False, "reply": "지금 다른 작업 중입니다."}
+            return {"ok": False, "reply": "지금 다른 작업 중이라 새 요청을 받을 수 없습니다 — 지금 작업이 끝나거나 [취소]한 뒤 다시 요청하십시오."}
         self.target = target
         self.requests += 1
         self._cycle_t0 = self.clock()
@@ -315,7 +335,7 @@ class HandoverTask:
         self._motion = None
         for _ in range(3):                       # 이동 중 펌웨어가 USB 를 잠깐씩만 보므로 여러 번
             self.link.send("STOP")
-        self._log("ERR", "비상 정지(STOP)")
+        self._log("ERR", "비상 정지(STOP) — 주변을 확인한 뒤 [정지 해제 · 대기 복귀]를 누르십시오")
         self._awaiting = None
         if self.target and self.state not in ("IDLE",):
             self.fail_count += 1
@@ -328,7 +348,7 @@ class HandoverTask:
         self._pose_from = self.pose()
         self._motion = None
         if self.state != "IDLE":
-            self._log("ERR", f"{STEP_KO[self.state]} 단계에서 로봇 연결이 끊겨 작업을 중단했습니다")
+            self._log("ERR", f"{STEP_KO[self.state]} 단계에서 로봇 연결이 끊겨 작업을 중단했습니다 — micro:bit USB 케이블 · 전원을 확인하십시오")
             if self.target:
                 self.fail_count += 1
         self._enter("IDLE", "로봇 연결이 끊겼습니다 — USB · 전원을 확인하십시오", "warn")
@@ -346,7 +366,8 @@ class HandoverTask:
         for raw in self.link.poll():
             self._on_rx(raw.strip())
         if self._awaiting and now - self._sent_at > self.cmd_timeout:
-            self._log("ERR", f"{self._awaiting} 응답 없음 — 정지")
+            self._log("ERR", f"{self._awaiting} 명령에 로봇이 {self.cmd_timeout:.0f}초 동안 답하지 않아 정지했습니다 — "
+                              "서보 전원 어댑터가 켜졌는지, 손가락 · 손목이 걸려 있지 않은지 확인한 뒤 [정지 해제 · 대기 복귀]를 누르십시오")
             self.stop()
             return
         if frame_result is not None:
@@ -535,7 +556,7 @@ class HandoverTask:
                 self._finish(False, f"VLM: 내려놓은 뒤에도 손에 {name}이 보입니다")
             else:
                 st["check_fail"] += 1
-                self._log("ERR", f"[VLM 확인] 응답 없음 ({v['raw']}) — 화면 변화로 판단")
+                self._log("ERR", f"[VLM 확인] 응답 없음 ({v['raw']}) — 이번에는 화면 변화로 판단합니다. {VLM_NO_REPLY_FIX}")
                 self._empty_check(None, self.clock() + self.empty_check_s)
             return
         src = res or {}
@@ -545,7 +566,7 @@ class HandoverTask:
                 rule, rule_conf = src["label"], float(src.get("confidence") or 0.0)
             rule_ok = rule in SUPPORTED_SET and rule_conf >= self.rule_min_conf
             st["check_fail"] += 1
-            self._log("ERR", f"[VLM 색] 응답 없음 ({v.get('raw')}) — 색 규칙으로 판단")
+            self._log("ERR", f"[VLM 색] 응답 없음 ({v.get('raw')}) — 이번에는 색 규칙으로 판단합니다. {VLM_NO_REPLY_FIX}")
             self._note_decision(None, rule if rule_ok else None, "규칙", v.get("seconds") or 0,
                                 by_rule=True, rule_conf=rule_conf if rule_ok else None)
             self._decide_by_rule(src, " (VLM 응답 없음 · 색 규칙)")
@@ -626,7 +647,9 @@ class HandoverTask:
                 return
             if self.target:
                 self.fail_count += 1
-            self._enter("IDLE", f"로봇 오류({raw}) — 대기 복귀하십시오", "warn")
+            why, fix = robot_error_help(raw)
+            self._log("ERR", f"로봇 오류 {raw}: {why} — {fix}")
+            self._enter("IDLE", f"로봇 오류({raw}): {why} — {fix}", "warn")
             self.target = None
             self._cycle_t0 = None
             return
@@ -696,7 +719,7 @@ class HandoverTask:
     def manual(self, key: str) -> dict:
         allowed = {o["key"] for o in self.manual_options()}
         if key not in allowed:
-            return {"ok": False, "reply": "지금 단계에서는 쓸 수 없는 버튼입니다"}
+            return {"ok": False, "reply": "지금 단계에서는 쓸 수 없는 버튼입니다 — 단계가 이미 바뀌었습니다. 화면에 보이는 버튼을 누르십시오"}
         t = LABEL_KO.get(self.target or "", "공")
         self._log("SYS", f"[수동] {next(o['label'] for o in self.manual_options() if o['key'] == key)}")
         if key.startswith("req_"):                  # 새 요청은 로봇이 움직이는 중이면 거절 (request 가 확인)
