@@ -150,12 +150,14 @@ class VlmBridge:
                 names = [m.get("name", "") for m in json.loads(r.read()).get("models", [])]
         except Exception as exc:
             self.online, self.model_ready = False, False
-            self.status_note = f"Ollama 에 연결할 수 없습니다 ({exc.__class__.__name__})"
+            self.status_note = (f"Ollama 에 연결할 수 없습니다 ({exc.__class__.__name__}) — Ollama 를 켜십시오 "
+                                f"(Windows: 시작 메뉴의 Ollama, Mac · 파이: ollama serve). "
+                                f"설치가 안 됐다면 https://ollama.com/download 후 ollama pull {self.model}")
             return False
         want = self.model if ":" in self.model else self.model + ":latest"
         self.model_ready = want in names
         self.online = self.model_ready
-        self.status_note = "" if self.model_ready else f"모델 {self.model} 이 없습니다 — 'ollama pull {self.model}'"
+        self.status_note = "" if self.model_ready else f"모델 {self.model} 이 없습니다 — 터미널에서 ollama pull {self.model} 을 실행하십시오"
         return self.online
 
     def start_monitor(self, every: float = 10.0, on_change=None) -> None:

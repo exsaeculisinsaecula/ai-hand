@@ -502,8 +502,8 @@ class EStop:
                 self.tick()
             except Exception as exc:              # 감시 코드 자체의 오류도 정지로
                 self._drop_device()
-                self._set_input("fault", f"감시 오류: {exc.__class__.__name__}")
-                self.trip("fault", f"비상정지 감시 오류 ({exc.__class__.__name__}) — 안전을 위해 정지")
+                self._set_input("fault", f"감시 코드 오류 ({exc.__class__.__name__}) — 프로그램을 다시 시작하십시오. 계속되면 터미널에 나온 내용을 개발자에게 보내 주십시오")
+                self.trip("fault", f"비상정지 감시 오류 ({exc.__class__.__name__}) — 안전을 위해 정지했습니다")
                 self.sleep(0.2)
 
     # ---- 정지 잠금 ----
@@ -517,7 +517,8 @@ class EStop:
                 self.tripped_at = self.clock()
                 self.robot_ack = False
                 self._send_stop()                 # 기록보다 먼저 보낸다
-                self.log("ERR", f"[비상정지] {detail} — 로봇 동작을 모두 막았습니다")
+                why = self.input_detail if source in ("device", "button", "fault", "watchdog") else ""
+                self.log("ERR", f"[비상정지] {detail} — 로봇 동작을 모두 막았습니다" + (f". {why}" if why else ""))
             elif new_source:
                 self._send_stop()
 
@@ -533,7 +534,7 @@ class EStop:
             if not self.latched:
                 return True, ""
             if self.pairing and self.pairing["step"] in ("starting", "scan", "press", "release"):
-                return False, "스위치 등록이 끝난 뒤 해제할 수 있습니다"
+                return False, "스위치 등록 중이라 해제할 수 없습니다 — 등록을 끝내거나 [등록 취소]를 누른 뒤 해제하십시오"
             if self.cfg:
                 if self.input == "open":
                     return False, "비상정지 버튼이 눌려 있습니다 — 버튼을 돌려서 푸십시오"
@@ -543,7 +544,7 @@ class EStop:
                     return False, f"비상정지 회로 이상 — {self.input_detail}"
                 if self.input != "closed" or self._ok_since is None \
                         or self.clock() - self._ok_since < self.RESET_STABLE_S:
-                    return False, "버튼 회로를 확인하는 중입니다 — 잠시 뒤 다시 누르십시오"
+                    return False, "버튼 회로가 0.5초 동안 정상인지 확인하는 중입니다 — 잠시 뒤 다시 누르십시오"
             return True, ""
 
     def reset(self) -> tuple[bool, str]:
@@ -570,9 +571,9 @@ class EStop:
 
     def block_reason(self) -> str:
         if self.latched:
-            return f"비상정지 중 ({self.reason or '정지'})"
+            return f"비상정지 중 ({self.reason or '정지'}) — 주변을 확인한 뒤 [정지 해제 · 대기 복귀]를 누르십시오"
         if self.cfg and self.input != "closed":
-            return "비상정지 스위치 확인 전"
+            return "비상정지 스위치 회로를 아직 확인하지 못했습니다 — 스위치 연결을 확인하고 잠시 기다리십시오"
         return ""
 
     def note_blocked(self, cmd: str) -> None:
@@ -612,7 +613,8 @@ class EStop:
     def watchdog(self) -> None:
         """작업 루프가 주기적으로 부름: 감시 스레드가 멈췄으면 정지."""
         if self.cfg and self._thread is not None and self.clock() - self._last_cycle > self.WATCHDOG_S:
-            self._set_input("fault", "감시가 멈췄습니다")
+            self._set_input("fault", "비상정지 감시가 0.8초 넘게 멈췄습니다 — PC 가 너무 바쁘거나 멈춘 것입니다. "
+                                     "무거운 프로그램을 닫고, 계속되면 프로그램을 다시 시작하십시오. 계속되면 터미널에 나온 내용을 개발자에게 보내 주십시오")
             self.trip("watchdog", "비상정지 감시가 응답하지 않습니다 — 안전을 위해 정지")
 
     # ---- 한 주기 ----
@@ -669,7 +671,8 @@ class EStop:
             self._last_open_try = now
             p = match_port(self.cfg, self._ports())
             if p is None:
-                self._set_input("absent", f"{self.dev_ko}({self.cfg.get('desc') or self.cfg.get('port')})를 찾을 수 없습니다")
+                self._set_input("absent", f"{self.dev_ko}({self.cfg.get('desc') or self.cfg.get('port')})를 찾을 수 없습니다 — "
+                                          f"{self._check_hint()}")
                 self.trip("device", f"비상정지 스위치 {self.dev_ko}가 연결되지 않았습니다")
                 return
             try:
@@ -692,7 +695,7 @@ class EStop:
             ok, lat = self.checker.check()
         except Exception as exc:
             self._drop_device()
-            self._set_input("absent", f"{self.dev_ko} 분리 · 오류 ({exc.__class__.__name__})")
+            self._set_input("absent", f"{self.dev_ko} 분리 · 오류 ({exc.__class__.__name__}) — {self._check_hint()}")
             self.trip("device", f"비상정지 스위치 {self.dev_ko}가 분리됐거나 읽을 수 없습니다")
             return
         self.cycles += 1
@@ -710,7 +713,8 @@ class EStop:
                 self._oks = 0
                 self._ok_since = None
                 if self._fails >= self.TRIP_AFTER_FAILS:
-                    self._set_input("open", "회로 열림 — 버튼 눌림 또는 배선 끊김")
+                    self._set_input("open", "회로 열림 — 버튼이 눌렸거나 배선이 끊겼습니다. 버튼을 돌려서 풀고, "
+                                           "풀려 있는데도 그대로면 버튼 배선을 확인하십시오")
                     self.trip("button", "비상정지 버튼이 눌렸습니다 (또는 배선 끊김)")
 
     def _checker(self, dev, out_line: str, in_line: str, settle_s: float):
@@ -737,7 +741,8 @@ class EStop:
     def _check_hint(self) -> str:
         if self.is_gpio:
             return gpio_unavailable() or "다른 프로그램이 그 핀을 쓰고 있지 않은지 확인하십시오"
-        return "어댑터 USB 를 확인하십시오"
+        return ("어댑터 USB 가 꽂혀 있는지, 다른 프로그램이 그 포트를 쓰지 않는지 확인하십시오. "
+                "다른 어댑터로 바꿨다면 [스위치 등록]을 다시 하십시오")
 
     def _ports(self) -> list[dict]:
         excl = set(self.exclude_ports() or ())
@@ -747,7 +752,7 @@ class EStop:
     def pair_start(self) -> tuple[bool, str]:
         with self._lock:
             if self.pairing and self.pairing["step"] in ("starting", "scan", "press", "release"):
-                return False, "이미 등록 중입니다"
+                return False, "이미 등록 중입니다 — 화면의 안내를 따르거나 [등록 취소]를 누르십시오"
             self.trip("pairing", "비상정지 스위치 등록 중 — 로봇 정지")
             self.pairing = {"step": "starting", "msg": "어댑터를 찾는 중입니다", "found": 0, "port": "", "lines": ""}
             self._pair_cmd = "start"
@@ -756,7 +761,7 @@ class EStop:
     def pair_cancel(self) -> tuple[bool, str]:
         with self._lock:
             if not self.pairing or self.pairing["step"] not in ("starting", "scan", "press", "release"):
-                return False, "등록 중이 아닙니다"
+                return False, "등록 중이 아닙니다 — 등록이 이미 끝났거나 취소됐습니다"
             self._pair_cmd = "cancel"
             return True, "등록을 취소합니다"
 
@@ -769,7 +774,7 @@ class EStop:
             self._set_input("unpaired", "비상정지 스위치가 등록되지 않았습니다")
             self.port_now = ""
             self.on_save(None)
-            self.log("ERR", "[비상정지] 스위치 등록을 지웠습니다 — 물리 버튼 감시가 꺼졌습니다")
+            self.log("ERR", "[비상정지] 스위치 등록을 지웠습니다 — 물리 버튼 감시가 꺼졌습니다. 다시 쓰려면 [스위치 등록]을 하십시오")
             return True, "스위치 등록을 지웠습니다"
 
     def _pair_begin(self) -> None:
@@ -823,7 +828,8 @@ class EStop:
             self.pairing["found"] = len(self._pair_cands)
         elif step == "press":
             if now > self.pairing["deadline"]:
-                self._pair_end("failed", "버튼을 누르지 않았거나, 찾은 회로가 버튼과 연결되지 않았습니다 (점퍼선일 수 있습니다)")
+                self._pair_end("failed", "버튼을 누르지 않았거나, 찾은 회로가 버튼과 연결되지 않았습니다 (점퍼선일 수 있습니다) — "
+                                              "버튼의 NC 접점에 연결했는지 확인하고 [스위치 등록]을 다시 하십시오")
                 return
             opened = []
             for c in self._pair_cands:
@@ -853,7 +859,7 @@ class EStop:
             try:
                 ok, lat = c["checker"].check()
             except Exception:
-                self._pair_end("failed", "어댑터가 분리됐습니다")
+                self._pair_end("failed", "어댑터가 분리됐습니다 — 어댑터를 다시 꽂고 [스위치 등록]을 다시 하십시오")
                 return
             if not ok:
                 self.pairing["ok_since"] = None

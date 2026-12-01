@@ -4405,17 +4405,28 @@
   const alarmAck = document.getElementById('alarmAck');
   let ackedErrSig = '';
   let alarmShownSig = '';
+  // 서버(handover_app.py)가 꺼지면 화면이 그대로 멈춰 보이므로, 끊김을 알람으로 알린다 (한 번이라도 연결됐던 경우만)
+  let serverSeen = false, serverFails = 0, serverLost = false;
 
   function lastErrRow() {
     const errs = serialLog.querySelectorAll('.log-d.err');
     return errs.length ? errs[errs.length - 1].parentElement : null;
   }
   function updateAlarm() {
+    if (serverLost) {
+      alarmBanner.setAttribute('role', 'alert');
+      alarmBanner.dataset.kind = 'error';
+      alarmText.textContent = '대시보드 서버(handover_app.py)와 연결이 끊겼습니다 — 서버가 꺼졌거나 멈췄습니다. '
+        + '터미널에 나온 오류를 확인하고 다시 실행하십시오. 서버가 다시 켜지면 자동으로 이어집니다.';
+      alarmTime.textContent = '';
+      alarmAck.hidden = true;
+      return;
+    }
     const rbs = handoverMode && hoSnap && hoSnap.robot ? hoSnap.robot.status : 'connected';
     if (rbs !== 'connected' && !world.emergencyStopped) {
       const msg = {
         disconnected: '로봇 연결 끊김 — micro:bit USB 케이블(허브)을 확인하십시오. 꽂으면 자동으로 다시 연결됩니다.',
-        no_response: '로봇이 응답하지 않습니다 — micro:bit 전원 · 케이블을 확인하십시오.',
+        no_response: '로봇이 응답하지 않습니다 — micro:bit 전원 · 케이블을 확인하십시오. 멈췄다면 micro:bit 뒷면 리셋 버튼을 누르십시오.',
         updating: '로봇 펌웨어를 자동으로 설치하는 중입니다 — 잠시만 기다려 주십시오.',
         connecting: '로봇에 연결하는 중입니다.',
       }[rbs] || `로봇 상태: ${rbs}`;
@@ -4699,7 +4710,7 @@
           }
           applyBackendState(data);
         } catch (_) {
-          camPickMsg.textContent = '서버에 연결할 수 없습니다';
+          camPickMsg.textContent = '서버에 연결할 수 없습니다 — handover_app.py 가 실행 중인지 확인하십시오';
         }
       });
       card.querySelector('.cam-card-power').addEventListener('click', async () => {
@@ -4718,7 +4729,7 @@
             camPickMsg.textContent = (data.result && data.result.reply) || '';
           }
         } catch (_) {
-          camPickMsg.textContent = '서버에 연결할 수 없습니다';
+          camPickMsg.textContent = '서버에 연결할 수 없습니다 — handover_app.py 가 실행 중인지 확인하십시오';
         }
       });
       camPickList.appendChild(card);
@@ -6498,18 +6509,30 @@ ${TOPO_TIP[k]}` : ''}`;
     (window.self === window.top || new URLSearchParams(location.search).has('embed'));   // 미리보기(iframe)에서도 실물 데이터
 
   let pollBusy = false;
+  function noteServerFail() {
+    serverFails += 1;
+    if (serverSeen && !serverLost && serverFails >= 10) {
+      serverLost = true;
+      updateAlarm();
+    }
+  }
   async function pollBackend() {
     if (!canPollBackend || pollBusy || document.hidden) return;
     pollBusy = true;
     try {
       const res = await fetch('/api/state', { cache: 'no-store' });
-      if (!res.ok) return;
+      if (!res.ok) { noteServerFail(); return; }
       const ct = res.headers.get('content-type') || '';
       if (!ct.includes('application/json')) return;
       const snap = await res.json();
-      if (snap && snap.state) applyBackendState(snap);
+      if (snap && snap.state) {
+        serverSeen = true;
+        serverFails = 0;
+        if (serverLost) { serverLost = false; alarmShownSig = ''; }
+        applyBackendState(snap);
+      }
     } catch (_) {
-      // Remain in standalone virtual sim
+      noteServerFail();                 // Standalone virtual sim when no server was ever seen
     } finally {
       pollBusy = false;
     }

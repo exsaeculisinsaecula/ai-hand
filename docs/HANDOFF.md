@@ -18,6 +18,10 @@
 - 대시보드는 요청한 공 색(물빠진 톤)으로 진행 막대·현재 단계·활성 버튼이 물듭니다.
   - 색 값: 빨강 `#C0716A`, 파랑 `#6F8FB5`, 초록 `#79A07A` (`index.html` 맨 아래 CSS `/* ===== 공 색 */`, `sim/wireframe_3d.js` 의 `HELD_BALL`)
 - 화면·로그 문구는 모두 하십시오체(~습니다 / ~십시오 / ~니까)로 통일했습니다. 새 문구도 같은 말투로 써 주십시오.
+- **오류 문구는 언제나 `무슨 일 · 이유 — 해결 방법`** 으로 씁니다 (2026-12-01). 예: `로봇이 응답하지 않습니다 — micro:bit 전원 · USB 케이블을 확인하십시오`.
+  `tests/test_error_messages.py` 가 ERR 기록 · 거절 응답 · 비상정지 상태 문구에 ` — ` 뒤 할 일이 있는지 검사합니다.
+  로봇(micro:bit) 오류 코드의 뜻과 해결 방법은 `controller/handover.py` 의 `ROBOT_ERRORS`, 포트 · VLM 안내는 `handover_app.py` 의 `port_hint` · `vlm_off_hint`.
+  대시보드는 서버(handover_app.py)와 1초 넘게 연결이 끊기면 알람 줄에 알립니다.
 
 ## 2. VLM 연동 (2026-11-24 적용 — 팀 vlm-go 반영)
 출처: https://github.com/jihustar12-design/vlm-go (`vlm_go.py`, `microbit_go.py`, 2026-11-22)
@@ -145,7 +149,7 @@ python handover_app.py              # 대시보드가 Ollama 를 자동으로 �
 
 ## 4. 확인 방법
 ```powershell
-python -m unittest discover -s tests            # 194개 (팀원 전달 폴더·팀 test 이미지가 없으면 최대 3개 건너뜀)
+python -m unittest discover -s tests            # 205개 (팀원 전달 폴더·팀 test 이미지가 없으면 최대 3개 건너뜀)
 python handover_app.py --mock                   # 로봇 없이 대시보드 흐름 확인 → http://127.0.0.1:8090/index.html
 ```
 - GitHub 에 push · PR 을 올리면 같은 테스트가 자동으로 돕니다 (`.github/workflows/tests.yml`, Ubuntu · Python 3.12 · CPU torch + ultralytics).
