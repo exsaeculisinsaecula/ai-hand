@@ -300,7 +300,7 @@ class AutoCamTests(MultiCamTests):
         self.assertEqual(self.rt.camera_index, 0)
         self.assertEqual(self.rt.split, 1)                      # 분할은 그대로 (탭으로 하나씩)
         self.assertEqual(sorted(v.src for v in self.rt.views.values()), [2, 3])
-        self.assertTrue(any("손 카메라" in n for n in notes))
+        self.assertTrue(any("기본 카메라" in n for n in notes))
 
     def test_working_hand_camera_is_kept(self):
         self.rt.auto_place([1, 4])
