@@ -65,6 +65,27 @@ def _why_fix(text: str, fix: str = "") -> tuple[str, str]:
     return why.strip(), (rest.strip() or fix)
 
 
+CAM_FIX = "USB 카메라를 꽂으면 자동으로 연결됩니다. 꽂혀 있다면 케이블 · USB 포트를 바꿔 보십시오"
+
+
+def camera_rows(snap: dict) -> list[dict]:
+    """연결해 둔 모든 카메라 (CAM 1~4 자리 순서): 기본 카메라 + 추가 카메라 칸."""
+    order = list(snap.get("view_order") or ["hand", "2", "3", "4"])
+    views = {str(v.get("slot")): v for v in snap.get("views") or []}
+    cam = snap.get("camera") or {}
+    rows = []
+    for pos, key in enumerate(order, 1):
+        if key == "hand":
+            rows.append({"key": "camera", "name": f"카메라 CAM {pos}", "src": cam.get("index"), "off": bool(cam.get("off")),
+                         "ok": bool(cam.get("running")) and not cam.get("error"), "error": cam.get("error") or "",
+                         "fps": cam.get("fps", 0)})
+        elif key in views:
+            v = views[key]
+            rows.append({"key": f"view{key}", "name": f"카메라 CAM {pos}", "src": v.get("src"), "off": bool(v.get("off")),
+                         "ok": bool(v.get("ok")), "error": v.get("error") or "", "fps": v.get("fps", 0)})
+    return rows
+
+
 def health_checks(snap: dict) -> list[dict]:
     """신호등(정지 · 주의 · 정상)을 눌렀을 때 보여 줄 항목별 상태.
 
@@ -124,19 +145,14 @@ def health_checks(snap: dict) -> list[dict]:
     else:
         add("robot", "로봇 (micro:bit)", "ok", "연결됨", f"{rb.get('port', '')} · 펌웨어 {rb.get('fw', '')}")
 
-    cam = snap.get("camera") or {}
-    if cam.get("off"):
-        add("camera", "카메라", "info", "꺼 둠", "대시보드에서 꺼 둔 카메라입니다", "카메라 칸의 [켜기]를 누르십시오")
-    elif cam.get("running") and not cam.get("error"):
-        add("camera", "카메라", "ok", "정상", f"{cam.get('index')}번 · {cam.get('fps', 0)}fps")
-    else:
-        add("camera", "카메라", "warn", "끊김", *_why_fix(cam.get("error") or f"카메라 {cam.get('index')}번 영상이 없습니다",
-            "USB 웹캠을 꽂거나 [카메라 선택]에서 고르십시오"))
-    for v in snap.get("views") or []:
-        if v.get("off") or v.get("ok"):
-            continue
-        add(f"view{v.get('slot')}", f"추가 카메라 (칸 {v.get('slot')})", "warn", "끊김",
-            *_why_fix(v.get("error") or "영상이 없습니다", "USB 웹캠을 꽂거나 칸 아래 목록에서 다른 카메라를 고르십시오"))
+    for c in camera_rows(snap):
+        if c["off"]:
+            add(c["key"], c["name"], "info", "꺼 둠", "대시보드에서 꺼 둔 카메라입니다", "카메라 칸의 [켜기]를 누르십시오")
+        elif c["ok"]:
+            add(c["key"], c["name"], "ok", "정상", f"{c['src']}번 · {c['fps']}fps")
+        else:
+            why, fix = _why_fix(c["error"] or "카메라 연결 끊김", CAM_FIX)
+            add(c["key"], c["name"], "warn", "연결 끊김", why, fix)
 
     vlm = snap.get("vlm") or {}
     if vlm.get("note") == "--no-vlm":
@@ -539,7 +555,7 @@ class ViewCam:
                 kind, src = self._open()
                 if kind is None:
                     self.error = ("꺼 둔 카메라입니다 — 칸의 [켜기]를 누르십시오" if self.off() else
-                                  f"카메라 {self.src}번이 연결되지 않았습니다 — USB 웹캠을 꽂거나 칸 아래 목록에서 다른 카메라를 고르십시오")
+                                  "카메라 연결 끊김 — USB 카메라를 꽂으면 자동으로 연결됩니다. 꽂혀 있다면 케이블 · USB 포트를 바꿔 보십시오. 칸 아래 목록에서 다른 카메라를 고를 수도 있습니다")
                     self.frame = self.jpeg = None
                     time.sleep(2.0)
                     continue
@@ -826,7 +842,11 @@ class Runtime:
         notes = []
         if not found:
             return notes
-        if self.camera_index not in found and not self.camera_off():   # 일부러 끈 손 카메라는 바꾸지 않음
+        # 기본 카메라는 1번이 먼저. 0번(노트북 내장 등 — 우리 장비에는 없음)은 다른 카메라가 하나도 없을 때만 씀
+        found = sorted(found, key=lambda i: (i == 0, i != 1, i))
+        if len(found) > 1:
+            found = [i for i in found if i != 0]
+        if self.camera_index not in found and not self.camera_off():   # 일부러 끈 기본 카메라는 바꾸지 않음
             new_hand = found[0]
             if new_hand != self.camera_index:
                 self.select_camera("hand", new_hand)
@@ -1201,10 +1221,10 @@ class Runtime:
                 self._cam_opened_t = time.monotonic()
                 self._opened_index = idx
                 self._cam_switch = False            # 지금 고른 번호를 열었으니 바꾸기 요청은 처리됨
-                self.task._log("SYS", f"USB 웹캠({idx}번) 연결됨")
+                self.task._log("SYS", f"카메라 연결됨 ({idx}번)")
                 return cap
             cap.release()
-            self.cam_error = f"USB 웹캠({self.camera_index}번)이 연결되지 않았습니다 — 꽂으면 자동으로 연결됩니다"
+            self.cam_error = "카메라 연결 끊김 — USB 카메라를 꽂으면 자동으로 연결됩니다. 꽂혀 있다면 케이블 · USB 포트를 바꿔 보십시오"
             self.jpeg = None
             time.sleep(2.0)
         return None
@@ -1463,7 +1483,7 @@ class Runtime:
         self._cam_opened_t = 0.0
         self.jpeg = None
         self.fps = 0.0
-        self.cam_error = f"카메라 {self.camera_index}번이 영상을 보내지 않아 다시 여는 중입니다 (USB 연결 · 허브 전원 확인)"
+        self.cam_error = "카메라 연결 끊김 (영상이 멈춰 다시 여는 중) — USB 연결 · 허브 전원을 확인하십시오"
         self.task._log("ERR", f"카메라 {self.camera_index}번 영상 멈춤 {since:.0f}초 — 다시 엶")
         threading.Thread(target=self._camera_loop, args=(self._cam_gen,), daemon=True).start()
 

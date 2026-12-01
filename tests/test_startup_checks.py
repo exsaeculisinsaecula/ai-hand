@@ -148,6 +148,18 @@ class HealthCheckTests(unittest.TestCase):
         self.assertEqual(c["level"], "stop")
         self.assertIn("정지 해제", c["fix"])
 
+    def test_every_camera_listed_with_disconnect_state(self):
+        snap = base_snap(view_order=["hand", "2", "3", "4"],
+                         camera={"index": 1, "off": False, "error": "", "fps": 15.0, "running": True},
+                         views=[{"slot": 2, "src": 2, "ok": False, "off": False, "error": "카메라 연결 끊김 — USB 카메라를 꽂으면 자동으로 연결됩니다"},
+                                {"slot": 3, "src": 3, "ok": True, "off": False, "error": "", "fps": 12.0}])
+        cams = [c for c in self.hc(snap) if c["name"].startswith("카메라")]
+        self.assertEqual([c["name"] for c in cams], ["카메라 CAM 1", "카메라 CAM 2", "카메라 CAM 3"])
+        self.assertEqual([c["state"] for c in cams], ["정상", "연결 끊김", "정상"])
+        self.assertEqual(cams[1]["fix"], "USB 카메라를 꽂으면 자동으로 연결됩니다")
+        self.assertNotIn("손 카메라", str(self.hc(snap)))
+        self.assertNotIn("USB 웹캠(", str(self.hc(snap)))
+
     def test_task_stopped_without_estop_latch(self):
         checks = self.by_key(base_snap(stopped=True, tone="warn", message="OPEN 명령에 로봇이 10초 동안 답하지 않아 정지했습니다 — 서보 전원을 확인하십시오"))
         self.assertEqual(checks["task_stop"]["level"], "stop")
