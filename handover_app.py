@@ -1489,8 +1489,11 @@ class Runtime:
 
     def on_robot_connect(self) -> None:
         with self.lock:
-            if self.estop.latched:
-                self.estop.robot_connected()             # 정지 중: HOME 대신 STOP (재부팅으로 풀린 펌웨어 정지를 다시 걸기)
+            if self.estop.latched or self.estop.prearm_problem():
+                self.estop.robot_connected()             # 정지 중 · 스위치 확인 전 문제: HOME 대신 STOP
+                self._home_pending = not self.estop.latched
+            elif self.estop.allow("HOME") and self.estop.home_blocked:
+                self.task.home_first = True              # 시작 때 스위치 문제가 있었음 → 스스로 움직이지 않고 첫 요청 때 HOME
             elif self.estop.allow("HOME"):
                 self.task._send("HOME")
             else:

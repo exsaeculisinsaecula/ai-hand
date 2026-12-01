@@ -521,11 +521,11 @@ class EStop:
         if self.armed:
             self.trip(source, detail)
             return
-        if source == "button":
-            self._open_before_arm = True
+        self._open_before_arm = True                  # 확인 전 문제가 있었음 → 확인돼도 로봇을 스스로 움직이지 않음
         key = f"{self.input}|{self.input_detail}"
         if key != self._prearm_key:                   # 같은 내용은 한 번만 기록 (다시 찾기마다 쌓이지 않게)
             self._prearm_key = key
+            self._send_stop()                         # 이전 실행의 동작이 남아 있어도 멈춤 (창은 띄우지 않음)
             self.log("SYS", f"[비상정지] 스위치 확인 전 — {self.input_detail}. 확인될 때까지 로봇 명령은 막힙니다")  # 알람 줄은 따로 표시 (연결되면 저절로 사라짐)
 
     def _arm(self) -> None:
@@ -536,7 +536,7 @@ class EStop:
         self._prearm_key = ""
         if self._open_before_arm:
             self.home_blocked = True
-            self.log("SYS", "[비상정지] 버튼이 풀려 감시를 시작합니다 — 로봇은 스스로 움직이지 않습니다. 요청하면 그때 움직입니다")
+            self.log("SYS", "[비상정지] 스위치가 정상으로 확인돼 감시를 시작합니다 — 로봇은 스스로 움직이지 않습니다. 요청하면 그때 움직입니다")
         else:
             self.log("SYS", "[비상정지] 스위치 정상 확인 — 감시를 시작합니다")
 
@@ -638,9 +638,16 @@ class EStop:
                 return line == "ACK"
             return False
 
+    def prearm_problem(self) -> bool:
+        """시작 뒤 아직 스위치를 정상으로 확인하지 못했고, 지금 문제(없음 · 열림 · 이상)가 보임."""
+        return bool(self.cfg) and not self.armed and self.input in ("absent", "open", "fault")
+
     def robot_connected(self) -> None:
-        """로봇 USB 가 (다시) 연결됨 — 정지 중이면 STOP 부터."""
+        """로봇 USB 가 (다시) 연결됨 — 정지 중이면 STOP 부터. 확인 전 문제가 있어도 STOP (창은 없음)."""
         with self._lock:
+            if not self.latched and self.prearm_problem():
+                self._send_stop()
+                return
             if self.latched:
                 self.robot_ack = False
                 self._send_stop()
@@ -806,6 +813,8 @@ class EStop:
         with self._lock:
             if not self.latched and self.armed:          # 확인 전(시작 직후)에는 로봇 명령이 막혀 있어 바로 지울 수 있음
                 return False, "로봇이 정지된 상태에서만 등록을 지울 수 있습니다 — 먼저 비상정지를 누르십시오"
+            if not self.armed:                          # 확인 전에 지움 (버튼이 눌려 있을 수도 있음) → 로봇은 스스로 움직이지 않음
+                self.home_blocked = True
             self.cfg = None
             self._drop_device()
             self._set_input("unpaired", "비상정지 스위치가 등록되지 않았습니다")

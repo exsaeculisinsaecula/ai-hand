@@ -171,7 +171,7 @@ class StartupNoPopupTests(unittest.TestCase):
         self.assertFalse(es.latched)
         self.assertEqual(es.input, "absent")
         self.assertFalse(es.allow("OPEN"))
-        self.assertNotIn("STOP", self.link.sent)
+        self.assertEqual(self.link.sent.count("STOP"), 1)     # 이전 동작이 남아 있어도 멈춤 — 창 없이 한 번만
         self.assertFalse([t for d, t in self.logs if d == "ERR"])   # 알람 줄에 남지 않게 (연결되면 사라지는 배너로 따로 표시)
         errs = [t for d, t in self.logs if "확인 전" in t]
         self.assertEqual(len(errs), 1, errs)                  # 같은 이유는 한 번만 기록
@@ -184,7 +184,7 @@ class StartupNoPopupTests(unittest.TestCase):
         self.assertTrue(es.armed)
         self.assertTrue(es.allow("OPEN"))
         self.assertFalse(es.latched)
-        self.assertFalse(es.home_blocked)
+        self.assertTrue(es.home_blocked)                       # 사람이 배선을 만지던 중일 수 있음 → 자동 HOME 없음
 
     def test_problems_after_first_healthy_check_still_latch(self):
         es = self._make()
@@ -229,6 +229,18 @@ class StartupNoPopupTests(unittest.TestCase):
         ok, msg = es.unpair()
         self.assertTrue(ok, msg)
         self.assertTrue(es.allow("OPEN"))                     # 미등록 = 화면 · micro:bit 정지만 사용
+        self.assertTrue(es.home_blocked)                      # 그래도 로봇이 스스로 HOME 하지 않음
+
+    def test_pressed_at_start_sends_stop_without_popup(self):
+        self.w.pressed = True
+        es = self._make()
+        run(es, self.clock, 0.5)
+        self.assertFalse(es.latched)
+        self.assertIn("STOP", self.link.sent)
+        self.assertTrue(es.prearm_problem())
+        n = len(self.link.sent)
+        es.robot_connected()                                  # 확인 전 로봇이 연결돼도 STOP
+        self.assertEqual(self.link.sent[n:], ["STOP"])
 
 class MonitorTests(unittest.TestCase):
     def setUp(self):

@@ -71,6 +71,33 @@ class RuntimeHomeTests(unittest.TestCase):
         self.assertEqual(link.sent, ["HOME"])
         self.assertFalse(rt.task.home_first)
 
+    def _connect(self, latched=False, prearm=False, allow=True, home_blocked=False):
+        rt, link = self._rt(home_blocked)
+        rt._home_pending = False
+        import threading
+        import types
+        rt.lock = threading.Lock()
+        stops = []
+        rt.estop = types.SimpleNamespace(latched=latched, home_blocked=home_blocked, allow=lambda c: allow,
+                                         prearm_problem=lambda: prearm, robot_connected=lambda: stops.append("STOP"))
+        rt.on_robot_connect()
+        return rt, link, stops
+
+    def test_connect_after_startup_release_does_not_auto_home(self):
+        rt, link, stops = self._connect(home_blocked=True)
+        self.assertEqual(link.sent, [])
+        self.assertTrue(rt.task.home_first)
+
+    def test_connect_during_prearm_problem_sends_stop_and_waits(self):
+        rt, link, stops = self._connect(prearm=True, allow=False)
+        self.assertEqual(stops, ["STOP"])
+        self.assertEqual(link.sent, [])
+        self.assertTrue(rt._home_pending)
+
+    def test_connect_normal_sends_home(self):
+        rt, link, stops = self._connect()
+        self.assertEqual(link.sent, ["HOME"])
+
     def test_button_pressed_at_start_waits_for_request(self):
         rt, link = self._rt(home_blocked=True)
         rt._safety_step(True)
