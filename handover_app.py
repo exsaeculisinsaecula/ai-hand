@@ -1224,7 +1224,7 @@ class Runtime:
                 self.task._log("SYS", f"카메라 연결됨 ({idx}번)")
                 return cap
             cap.release()
-            self.cam_error = "카메라 연결 끊김 — USB 카메라를 꽂으면 자동으로 연결됩니다. 꽂혀 있다면 케이블 · USB 포트를 바꿔 보십시오"
+            self.cam_error = "카메라 연결 끊김 — USB 카메라를 꽂으면 자동으로 연결됩니다. 꽂혀 있다면 케이블 · USB 포트를 바꿔 보십시오. 칸 아래 목록에서 다른 카메라를 고를 수도 있습니다"
             self.jpeg = None
             time.sleep(2.0)
         return None
@@ -1483,7 +1483,7 @@ class Runtime:
         self._cam_opened_t = 0.0
         self.jpeg = None
         self.fps = 0.0
-        self.cam_error = "카메라 연결 끊김 (영상이 멈춰 다시 여는 중) — USB 연결 · 허브 전원을 확인하십시오"
+        self.cam_error = "카메라 연결 끊김 — USB 카메라를 꽂으면 자동으로 연결됩니다. 꽂혀 있다면 케이블 · USB 포트를 바꿔 보십시오. 칸 아래 목록에서 다른 카메라를 고를 수도 있습니다"   # CAM 2~4 와 같은 문구 (영상이 멈춰 다시 여는 중)
         self.task._log("ERR", f"카메라 {self.camera_index}번 영상 멈춤 {since:.0f}초 — 다시 엶")
         threading.Thread(target=self._camera_loop, args=(self._cam_gen,), daemon=True).start()
 
