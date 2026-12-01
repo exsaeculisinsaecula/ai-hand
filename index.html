@@ -6575,7 +6575,7 @@ ${TOPO_TIP[k]}` : ''}`;
     document.querySelectorAll('[data-learn], #learnBg, #roiBtn').forEach((b) => { b.disabled = !camOk; });
     document.getElementById('camStateDesc').textContent = camOff
       ? `${cam.index}번 카메라를 꺼 두었습니다 — [카메라 켜기] 또는 [카메라 선택]에서 다른 카메라를 고르십시오`
-      : `USB 웹캠(${cam.index ?? 1}번)을 꽂거나 [카메라 선택]에서 다른 카메라를 고르십시오`;
+      : 'USB 웹캠을 꽂으면 자동으로 다시 연결됩니다';                 // CAM 2~4 와 같은 문구 (번호 없음)
     camWasOk = camOk;
     camWinStatus.textContent = `CAM ${cam.index}`;
   }
