@@ -932,5 +932,79 @@ class RuntimeGpioSelectTests(unittest.TestCase):
         self.assertEqual(c["cfg"]["port"], "COM7")
 
 
+class GpioAvailabilityTests(unittest.TestCase):
+    """GPIO 를 못 쓰는 PC 에서 GPIO 옵션으로 띄우면 풀 수 없는 정지 화면만 남는다 → 시작 전에 이유를 알리고 끝낸다."""
+
+    def setUp(self):
+        from controller import estop as es_mod
+        self.mod = es_mod
+        self._saved_mod = sys.modules.get("gpiozero")
+
+    def tearDown(self):
+        if self._saved_mod is None:
+            sys.modules.pop("gpiozero", None)
+        else:
+            sys.modules["gpiozero"] = self._saved_mod
+
+    def _fake(self, factory):
+        mod = type(sys)("gpiozero")
+
+        class Device:
+            pin_factory = None
+            _default_pin_factory = staticmethod(factory)
+        mod.Device = Device
+        sys.modules["gpiozero"] = mod
+        return mod
+
+    def test_not_a_pi_says_drop_the_option(self):
+        sys.modules["gpiozero"] = None
+        why = self.mod.gpio_unavailable(is_pi=lambda: False)
+        self.assertIn("라즈베리 파이가 아니", why)
+        self.assertIn("--estop-gpio-input", why)
+
+    def test_pi_without_gpiozero_in_venv(self):
+        sys.modules["gpiozero"] = None
+        why = self.mod.gpio_unavailable(is_pi=lambda: True)
+        self.assertIn("--system-site-packages", why)
+        self.assertIn("pip install gpiozero lgpio", why)
+
+    def test_pin_driver_missing(self):
+        def boom():
+            raise RuntimeError("no lgpio")
+        self._fake(boom)
+        why = self.mod.gpio_unavailable(is_pi=lambda: True)
+        self.assertIn("핀 드라이버", why)
+        self.assertIn("lgpio", why)
+
+    def test_ok_sets_pin_factory(self):
+        mod = self._fake(lambda: "factory")
+        self.assertEqual(self.mod.gpio_unavailable(is_pi=lambda: True), "")
+        self.assertEqual(mod.Device.pin_factory, "factory")
+
+    def test_is_raspberry_pi_reads_model(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "model"
+            f.write_bytes(b"Raspberry Pi 5 Model B Rev 1.0\x00")
+            self.assertTrue(self.mod.is_raspberry_pi((str(f),)))
+            f.write_bytes(b"Some Laptop")
+            self.assertFalse(self.mod.is_raspberry_pi((str(f),)))
+            self.assertFalse(self.mod.is_raspberry_pi((str(Path(d) / "none"),)))
+
+    def test_app_exits_before_start_when_gpio_unusable(self):
+        from unittest import mock
+        import io
+        import handover_app as app
+        argv = ["handover_app.py", "--mock", "--no-vlm", "--no-browser", "--estop-gpio-input", "17"]
+        err = io.StringIO()
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(app, "gpio_unavailable", return_value="파이 아님"), \
+                mock.patch.object(app, "Runtime") as rt, mock.patch("sys.stderr", err):
+            with self.assertRaises(SystemExit) as cm:
+                app.main()
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("파이 아님", err.getvalue())
+        rt.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

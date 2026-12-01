@@ -25,7 +25,7 @@ import cv2
 import numpy as np
 
 from controller.estop import EStop, GuardedLink, MockSwitchWorld, SerialLoopDevice, gpio_input_cfg, gpio_input_setup, \
-    gpio_pin, gpio_setup, list_serial_ports, parse_gpio_pin, parse_gpio_pins
+    gpio_pin, gpio_setup, gpio_unavailable, list_serial_ports, parse_gpio_pin, parse_gpio_pins
 from controller.handover import HandoverTask
 from vision.parts import LABEL_KO, LABELS, PartClassifier, PartResult, YoloParts, detect_change, find_balls, \
     hand_zone_from_motion
@@ -1786,6 +1786,12 @@ def main() -> None:
         estop_gpio_input = parse_gpio_pin(a.estop_gpio_input) if a.estop_gpio_input is not None else None
     except ValueError as exc:
         ap.error(str(exc))
+    if estop_gpio is not None or estop_gpio_input is not None:
+        # GPIO 를 못 쓰는 PC 에서 띄우면 정지가 풀리지 않는 화면만 남으므로, 시작하기 전에 이유를 알리고 끝낸다
+        problem = gpio_unavailable()
+        if problem:
+            print(f"[비상정지] {problem}", file=sys.stderr)
+            sys.exit(2)
 
     link = MockLink() if a.mock else RobotLink(port_hint=a.port)
     vlm = None

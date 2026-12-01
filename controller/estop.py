@@ -99,6 +99,44 @@ class SerialLoopDevice:
             pass
 
 
+PI_MODEL_FILES = ("/proc/device-tree/model", "/sys/firmware/devicetree/base/model")
+
+
+def is_raspberry_pi(model_files=PI_MODEL_FILES) -> bool:
+    for f in model_files:
+        try:
+            with open(f, "rb") as fh:
+                if b"Raspberry Pi" in fh.read():
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def gpio_unavailable(is_pi: Callable[[], bool] = is_raspberry_pi) -> str:
+    """GPIO 비상정지를 쓸 수 없으면 그 이유와 고치는 법(화면 · 터미널용), 쓸 수 있으면 ''.
+
+    핀 드라이버(파이 5 는 lgpio)까지 열어 본다 — gpiozero 는 있어도 드라이버가 없으면 핀을 열 때 실패하기 때문.
+    """
+    try:
+        import gpiozero
+    except ImportError:
+        if not is_pi():
+            return ("이 컴퓨터는 라즈베리 파이가 아니어서(gpiozero 없음) GPIO 비상정지를 쓸 수 없습니다 — "
+                    "--estop-gpio-input / --estop-gpio 옵션을 빼고 실행하십시오")
+        return ("gpiozero 를 찾을 수 없습니다 — 가상환경(.venv)이 파이 OS 에 깔린 gpiozero 를 못 보는 경우입니다. "
+                "python3 -m venv --system-site-packages .venv 로 가상환경을 다시 만들거나 "
+                ".venv/bin/pip install gpiozero lgpio 를 실행하십시오")
+    try:
+        dev = gpiozero.Device
+        if getattr(dev, "pin_factory", None) is None:
+            dev.pin_factory = dev._default_pin_factory()
+    except Exception as exc:
+        return (f"GPIO 핀 드라이버를 열 수 없습니다 ({exc.__class__.__name__}) — 파이 5 는 lgpio 가 필요합니다. "
+                ".venv/bin/pip install lgpio 를 실행하거나 python3 -m venv --system-site-packages .venv 로 가상환경을 다시 만드십시오")
+    return ""
+
+
 class GpioWiringError(RuntimeError):
     """GPIO 배선이 고른 방식과 맞지 않음 — 그대로 출력하면 핀이 망가질 수 있어 열지 않는다."""
 
@@ -641,7 +679,8 @@ class EStop:
                 self.trip("device", "비상정지 GPIO 배선이 실행 방식과 맞지 않습니다 — 출력을 멈췄습니다")
                 return
             except Exception as exc:
-                self._set_input("absent", f"{p['port']} 를 열 수 없습니다 ({exc.__class__.__name__}) — {self._check_hint()}")
+                where = "GPIO" if self.is_gpio else p["port"]
+                self._set_input("absent", f"{where} 를 열 수 없습니다 ({exc.__class__.__name__}) — {self._check_hint()}")
                 self.trip("device", f"비상정지 스위치 {self.dev_ko}를 열 수 없습니다")
                 return
             self.device, self.port_now = dev, p["port"]
@@ -697,7 +736,7 @@ class EStop:
 
     def _check_hint(self) -> str:
         if self.is_gpio:
-            return "라즈베리 파이에서 실행 중인지, gpiozero 가 설치됐는지, 다른 프로그램이 그 핀을 쓰지 않는지 확인하십시오"
+            return gpio_unavailable() or "다른 프로그램이 그 핀을 쓰고 있지 않은지 확인하십시오"
         return "어댑터 USB 를 확인하십시오"
 
     def _ports(self) -> list[dict]:

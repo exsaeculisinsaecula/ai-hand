@@ -172,5 +172,10 @@ python handover_app.py --mock                   # 로봇 없이 대시보드 흐
   - `--mock` 과 함께 쓰면 로봇만 모의이고 버튼은 실제 GPIO 를 읽는다 (예: `python handover_app.py --mock --no-vlm --no-browser --camera 0 --estop-gpio-input 17`). 모의 실행은 설정을 저장하지 않는다.
   - [스위치 등록]을 하면 `kind: gpio_input` / `kind: gpio` 로 저장되고, 다음부터는 옵션 없이도 같은 핀으로 감시한다.
   - 루프 방식은 출력하기 전에 출력 핀이 GND 에 묶여 있는지(= GND 방식 배선) 확인하고, 묶여 있으면 출력하지 않고 '회로 이상'으로 정지한다. 버튼이 눌린 채 시작하면 이 확인이 통하지 않으므로 루프 배선에는 1kΩ 을 반드시 넣는다.
-  - gpiozero(파이 OS 기본, 파이 5 는 lgpio)가 없거나 파이가 아니면 '연결 안 됨'으로 정지.
+  - GPIO 옵션을 주면 시작하기 전에 GPIO 를 쓸 수 있는지 확인하고, 못 쓰면 이유를 터미널에 쓰고 바로 끝난다 (종료 코드 2).
+    예전에는 그대로 떠서 '연결 안 됨' 정지가 걸리고 [정지 해제]가 영원히 거절됐다 (2026-12-01 수정).
+    - 파이가 아닌 PC(Mac · Windows): GPIO 옵션을 빼고 실행한다.
+    - 파이인데 gpiozero 를 못 찾음: 파이 OS 의 gpiozero · lgpio 는 시스템 패키지라 일반 가상환경에서는 안 보인다.
+      `python3 -m venv --system-site-packages .venv` 로 가상환경을 만들거나 `.venv/bin/pip install gpiozero lgpio`.
+  - 실행 중에 GPIO 를 못 쓰게 되면(등록해 둔 GPIO 설정으로 켰을 때 등) '연결 안 됨'으로 정지하고, 화면에 같은 이유를 보여 준다.
   - GPIO 는 소프트웨어 정지 신호다. 서보 전원을 물리적으로 끊는 것은 별도로 구성하고, GPIO 에 쓰는 접점을 서보 전원(7.4V)과 함께 쓰지 않는다. 배선 전에는 파이와 AIHand 전원을 모두 끈다.
