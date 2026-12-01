@@ -518,5 +518,197 @@ class RuntimeSafetyTests(unittest.TestCase):
         self.assertFalse(rt.task.request("빨간 공")["ok"])
 
 
+
+class FakeGpioBoard:
+    """가짜 gpiozero: 출력 핀 → (NC 버튼) → 입력 핀(풀다운). 실물 라즈베리 파이 없이 GPIO 방식을 시험한다."""
+
+    def __init__(self, wired=(17, 27)):
+        self.wired = wired
+        self.pressed = False
+        self.broken = False
+        self.levels: dict[int, bool] = {}
+        self.claimed: set[int] = set()
+        board = self
+
+        class _Dev:
+            def __init__(self, pin, **kw):
+                if pin in board.claimed:
+                    raise RuntimeError("GPIO busy")
+                board.claimed.add(pin)
+                self.pin = pin
+                self.kw = kw
+
+            def close(self):
+                board.claimed.discard(self.pin)
+
+        class DigitalOutputDevice(_Dev):
+            def __init__(self, pin, initial_value=False):
+                super().__init__(pin)
+                board.levels[pin] = bool(initial_value)
+
+            @property
+            def value(self):
+                return board.levels[self.pin]
+
+            @value.setter
+            def value(self, v):
+                board.levels[self.pin] = bool(v)
+
+        class DigitalInputDevice(_Dev):
+            def __init__(self, pin, pull_up=False):
+                assert pull_up is False                # 풀다운이어야 끊긴 회로가 '꺼짐'으로 읽힌다
+                super().__init__(pin)
+
+            @property
+            def value(self):
+                o, i = board.wired
+                if self.pin == i and not board.pressed and not board.broken:
+                    return int(board.levels.get(o, False))
+                return 0
+
+        self.module = type(sys)("gpiozero")
+        self.module.DigitalOutputDevice = DigitalOutputDevice
+        self.module.DigitalInputDevice = DigitalInputDevice
+
+
+class GpioTests(unittest.TestCase):
+    def setUp(self):
+        from controller import estop as es_mod
+        self.mod = es_mod
+        self.board = FakeGpioBoard()
+        self._saved_mod = sys.modules.get("gpiozero")
+        sys.modules["gpiozero"] = self.board.module
+        self.clock = Clock()
+
+    def tearDown(self):
+        if self._saved_mod is None:
+            sys.modules.pop("gpiozero", None)
+        else:
+            sys.modules["gpiozero"] = self._saved_mod
+
+    def _make(self, cfg=None, pins=(17, 27)):
+        self.link, self.saved = LinkSpy(), []
+        return EStop(self.link, cfg=cfg, on_save=self.saved.append, clock=self.clock, sleep=self.clock.sleep,
+                     rng=random.Random(5), **self.mod.gpio_setup(*pins))
+
+    def _pair(self, es):
+        es.pair_start()
+        end = self.clock() + 10
+        while self.clock() < end and es.pairing["step"] not in ("press", "failed"):
+            es.tick()
+        self.assertEqual(es.pairing["step"], "press", es.pairing.get("msg"))
+        self.board.pressed = True
+        while self.clock() < end + 10 and es.pairing["step"] != "release":
+            es.tick()
+        self.board.pressed = False
+        while self.clock() < end + 20 and es.pairing["step"] != "done":
+            es.tick()
+        self.assertEqual(es.pairing["step"], "done", es.pairing.get("msg"))
+
+    def test_parse_pins(self):
+        self.assertEqual(self.mod.parse_gpio_pins("17,27"), (17, 27))
+        self.assertEqual(self.mod.parse_gpio_pins(" 5, 6 "), (5, 6))
+        for bad in ("17", "17,17", "2,27", "17,28", "a,b"):
+            with self.assertRaises(ValueError, msg=bad):
+                self.mod.parse_gpio_pins(bad)
+
+    def test_pair_then_press_latches_and_blocks(self):
+        es = self._make()
+        self._pair(es)
+        cfg = self.saved[-1]
+        self.assertEqual((cfg["kind"], cfg["port"], cfg["out"], cfg["in"]), ("gpio", self.mod.GPIO_PORT, "gpio17", "gpio27"))
+        self.assertEqual(es.status()["lines"], "GPIO17→GPIO27")
+        self.assertEqual(es.status()["kind"], "gpio")
+        run(es, self.clock, 0.6)
+        self.assertTrue(es.reset()[0])
+        self.assertTrue(es.allow("GRIP"))
+        self.board.pressed = True
+        run(es, self.clock, 0.15)
+        self.assertTrue(es.latched)
+        self.assertIn("button", es.sources)
+        self.assertIn("STOP", self.link.sent)
+        self.assertFalse(GuardedLink(self.link, es).send("OPEN"))
+        self.board.pressed = False
+        run(es, self.clock, 0.2)
+        self.assertTrue(es.latched)                         # 풀기만 해서는 잠금 유지
+        run(es, self.clock, 0.6)
+        self.assertTrue(es.reset()[0])
+
+    def test_saved_gpio_cfg_monitors_and_broken_wire_stops(self):
+        es = self._make()
+        self._pair(es)
+        es2 = self._make(cfg=self.saved[-1])
+        es.close()
+        run(es2, self.clock, 0.3)
+        self.assertEqual(es2.input, "closed")
+        self.board.broken = True
+        run(es2, self.clock, 0.15)
+        self.assertTrue(es2.latched)
+        self.assertEqual(es2.input, "open")
+
+    def test_wrong_wiring_fails_pairing_with_gpio_hint(self):
+        self.board.wired = (17, 22)                         # 다른 핀에 꽂음
+        es = self._make()
+        es.pair_start()
+        end = self.clock() + 10
+        while self.clock() < end and es.pairing["step"] not in ("press", "failed"):
+            es.tick()
+        self.assertEqual(es.pairing["step"], "failed")
+        self.assertIn("GPIO17", es.pairing["msg"])
+
+    def test_no_gpiozero_means_absent_and_stopped(self):
+        sys.modules["gpiozero"] = None                      # import 실패 (파이가 아닌 PC 등)
+        cfg = {"kind": "gpio", "port": self.mod.GPIO_PORT, "vid": None, "out": "gpio17", "in": "gpio27", "settle_s": 0.02}
+        es = self._make(cfg=cfg)
+        run(es, self.clock, 0.2)
+        self.assertEqual(es.input, "absent")
+        self.assertTrue(es.latched)
+        self.assertIn("gpiozero", es.status()["detail"])
+        self.assertFalse(es.allow("HOME"))
+
+
+class RuntimeGpioSelectTests(unittest.TestCase):
+    """handover_app.Runtime 이 --estop-gpio · 저장된 설정으로 감시 방식을 고르는지."""
+
+    def _estop_for(self, saved, gpio):
+        import handover_app as app
+        from unittest import mock
+        rt = app.Runtime.__new__(app.Runtime)
+        captured = {}
+
+        class Stop(Exception):
+            pass
+
+        def fake_estop(link, cfg=None, **kw):
+            captured.update(cfg=cfg, **kw)
+            raise Stop
+
+        with mock.patch.object(app.Runtime, "read_settings", classmethod(lambda cls: {"estop": saved} if saved else {})), \
+                mock.patch.object(app, "EStop", fake_estop):
+            try:
+                app.Runtime.__init__(rt, LinkSpy(), 0, estop_gpio=gpio)
+            except Stop:
+                pass
+        return captured
+
+    def test_flag_selects_gpio_and_drops_serial_cfg(self):
+        c = self._estop_for({"port": "COM7", "vid": 0x1A86, "out": "rts", "in": "cts"}, (17, 27))
+        self.assertEqual(c["kind"], "gpio")
+        self.assertIsNone(c["cfg"])
+        self.assertEqual(c["line_pairs"], [("gpio17", "gpio27")])
+
+    def test_saved_gpio_cfg_is_reused_without_flag(self):
+        saved = {"kind": "gpio", "port": "RPI-GPIO", "vid": None, "out": "gpio5", "in": "gpio6"}
+        c = self._estop_for(saved, None)
+        self.assertEqual(c["kind"], "gpio")
+        self.assertEqual(c["cfg"], saved)
+        self.assertEqual(c["line_pairs"], [("gpio5", "gpio6")])
+
+    def test_default_stays_serial(self):
+        c = self._estop_for({"port": "COM7", "vid": 0x1A86, "out": "rts", "in": "cts"}, None)
+        self.assertNotIn("kind", c)
+        self.assertEqual(c["cfg"]["port"], "COM7")
+
+
 if __name__ == "__main__":
     unittest.main()
