@@ -1,0 +1,31 @@
+name: tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  unittest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install ultralytics pyserial microfs requests
+          # ultralytics pulls the GUI build of OpenCV; swap in the headless one
+          pip uninstall -y opencv-python
+          pip install --force-reinstall --no-deps opencv-python-headless
+
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
