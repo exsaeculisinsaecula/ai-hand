@@ -1347,6 +1347,19 @@
   /**
    * Main entry point to render the 3D Wireframe Viewport.
    */
+  /** 카메라에서 본 공 하나: 화면을 향한 윤곽 + 적도 고리 + (떠 있으면) 바닥까지 점선 */
+  function drawSceneBall(ctx, c, b, basis, cam, w, h) {
+    const ball = HELD_BALL[b.label];
+    const col = ball ? ball.color : '#9AA3AE';
+    const dim = ball ? ball.dim : 'rgba(154, 162, 172, 0.12)';
+    if (!b.onPalm && c.y > b.r + 0.2) {
+      drawLine3D(ctx, { x: c.x, y: 0.05, z: c.z }, { x: c.x, y: c.y - b.r, z: c.z }, basis, cam, w, h, 'rgba(154, 162, 172, 0.35)', 1, [2, 3]);
+      drawCircle3D(ctx, { x: c.x, y: 0.05, z: c.z }, b.r * 0.8, { x: 1, y: 0, z: 0 }, { x: 0, y: 0, z: 1 }, 16, basis, cam, w, h, 'rgba(154, 162, 172, 0.30)', 0.8);
+    }
+    drawCircle3D(ctx, c, b.r, basis.right, basis.up, 24, basis, cam, w, h, col, b.picked || b.onPalm ? 2.2 : 1.5, dim);
+    drawCircle3D(ctx, c, b.r, { x: 1, y: 0, z: 0 }, { x: 0, y: 0, z: 1 }, 20, basis, cam, w, h, col, 0.9, null, [2, 3]);
+  }
+
   /** 서 있는 손 (팔 없음): 바닥 + 받침 + 수직 손 + 손목 회전. 사람이 손바닥에 부품을 쥐어 준다. */
   function renderStandingScene(ctx, w, h, world, cam) {
     ctx.clearRect(0, 0, w, h);
@@ -1395,6 +1408,21 @@
       }
     }
 
+    // 카메라에 보이는 공 (대시보드가 world.sceneBalls 로 넘김): 카메라 화면과 같은 자리에 그림
+    //   손 영역 안의 공 → 손바닥(손과 함께 움직임) · 나머지 → 정면 손바닥 자리를 기준으로 카메라에서 떨어진 만큼
+    const shown = [];
+    const sceneBalls = world.sceneBalls || [];
+    if (sceneBalls.length) {
+      const front = computeHandKinematics({ ...world.pose, pan: 90 }).gripCenter;
+      const iso = getCameraBasis(CAM_PRESETS.iso);          // 카메라 화면 가로 = 기본 시점의 가로 (돌려 봐도 공은 제자리)
+      for (const b of sceneBalls) {
+        const c = b.onPalm ? kin.gripCenter
+          : { x: front.x + iso.right.x * b.dx, y: Math.max(b.r, front.y + b.dy), z: front.z + iso.right.z * b.dx };
+        drawSceneBall(ctx, c, b, basis, cam, w, h);
+        shown.push({ b, c });
+      }
+    }
+
     const layout = createLabelLayout(w, h, { top: 4, bottom: 4 });
     const statusRect = drawPlainStatus(ctx, world, kin);
     layout.reserve(statusRect.x, statusRect.y, statusRect.w, statusRect.h);
@@ -1404,10 +1432,23 @@
       const pg = projectPoint(kin.gripCenter, basis, cam, w, h);
       if (pg) drawLayoutLabel(ctx, layout, pg.x, pg.y - 18, (HELD_BALL[world.heldPart] || { name: '공' }).name,
         { font: LABEL_FONT_BOLD, color: (HELD_BALL[world.heldPart] || {}).color || PALETTE.pass, border: (HELD_BALL[world.heldPart] || {}).color || PALETTE.pass, height: 20 });
+    } else if (shown.some((x) => x.b.onPalm)) {
+      const on = shown.find((x) => x.b.onPalm);
+      const pg = projectPoint(on.c, basis, cam, w, h);
+      const ball = HELD_BALL[on.b.label];
+      if (pg) drawLayoutLabel(ctx, layout, pg.x, pg.y - 18, `손 위 · ${ball ? ball.name : '확인 중'}`,
+        { font: LABEL_FONT_BOLD, color: ball ? ball.color : PALETTE.accent, border: ball ? ball.color : PALETTE.accent, height: 20 });
     } else if (world.receiving) {
       const pg = projectPoint(kin.gripCenter, basis, cam, w, h);
       if (pg) drawLayoutLabel(ctx, layout, pg.x, pg.y + 30, '여기에 올려 주십시오',
         { font: LABEL_FONT_BOLD, color: PALETTE.accent, border: PALETTE.accent, height: 20, prefer: 'below' });
+    }
+    for (const x of shown) {                              // 쟁반에서 요청한 공
+      if (x.b.onPalm || !x.b.picked) continue;
+      const p = projectPoint(x.c, basis, cam, w, h);
+      const ball = HELD_BALL[x.b.label];
+      if (p) drawLayoutLabel(ctx, layout, p.x, p.y - 18, '요청한 공',
+        { font: LABEL_FONT_BOLD, color: ball ? ball.color : PALETTE.accent, border: ball ? ball.color : PALETTE.accent, height: 20 });
     }
     const p0 = projectPoint({ x: 0, y: 0.1, z: r + 1.2 }, basis, cam, w, h);
     if (p0) drawLayoutLabel(ctx, layout, p0.x, p0.y, '정면', { font: LABEL_FONT, color: '#9AA3AE', height: 18, prefer: 'below' });

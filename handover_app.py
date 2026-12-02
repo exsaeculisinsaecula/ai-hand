@@ -22,12 +22,10 @@ import time
 import webbrowser
 
 import cv2
-import numpy as np
 
 from controller.estop import EStop, GuardedLink, MockSwitchWorld, SerialLoopDevice, list_serial_ports
 from controller.handover import HandoverTask
-from vision.parts import LABEL_KO, LABELS, PartClassifier, PartResult, YoloParts, detect_change, find_balls, \
-    hand_zone_from_motion
+from vision.parts import LABELS, PartClassifier, PartResult, YoloParts, detect_change, find_balls
 
 ROOT = Path(__file__).resolve().parent
 
@@ -57,6 +55,7 @@ class RobotLink:
         self.log = log or (lambda d, t: None)
         self.ser = None
         self.port = ""
+        self.device = ""                        # 연결된 USB 장치 이름 (화면 위쪽 '로봇' 칸)
         self.status = "disconnected"
         self.fw = ""
         self.fw_warning = ""
@@ -101,7 +100,7 @@ class RobotLink:
 
     def info(self) -> dict:
         ago = time.monotonic() - self.last_rx if self.last_rx else None
-        return {"status": self.status, "port": self.port, "fw": self.fw, "fw_expected": firmware_version(),
+        return {"status": self.status, "port": self.port, "device": self.device, "fw": self.fw, "fw_expected": firmware_version(),
                 "fw_warning": self.fw_warning,
                 "last_rx_s": round(ago, 1) if ago is not None else None}
 
@@ -124,6 +123,7 @@ class RobotLink:
             self.log("ERR", f"로봇 연결 끊김 ({why})")
         self.status = "disconnected"
         self.port = ""
+        self.device = ""
         if why == "USB 분리":
             self._install_tries = 0
             self._install_block_until = 0.0
@@ -228,9 +228,26 @@ class RobotLink:
             except Exception:
                 pass
 
+    @classmethod
+    def device_name(cls, port: str) -> str:
+        """연결된 USB 장치 이름 (예: 'BBC micro:bit', 'mbed Serial Port'). 모르면 ''."""
+        try:
+            from serial.tools import list_ports
+            for p in list_ports.comports():
+                if p.device != port:
+                    continue
+                if p.vid == cls.MICROBIT_VID:
+                    return re.sub(r"\s*CMSIS-DAP\s*$", "", p.product or "").strip() or "BBC micro:bit"
+                name = p.product or p.description or ""
+                return re.sub(r"\s*\((COM\d+|/dev/[^)]*)\)\s*$", "", name).strip()   # 이름 뒤 '(COM5)' 는 뺌
+        except Exception:
+            pass
+        return ""
+
     def _connect(self, port: str) -> None:
         self.status = "connecting"
         self.port = port
+        self.device = self.device_name(port)
         try:
             ser = self._open(port)
             ver = self._query_version(ser)
@@ -339,15 +356,12 @@ class MockLink:
     status = "connected"
 
     def info(self) -> dict:
-        return {"status": "connected", "port": "mock", "fw": "mock", "fw_expected": "mock", "last_rx_s": 0.0}
+        return {"status": "connected", "port": "mock", "device": "모의 micro:bit (--mock)", "fw": "mock", "fw_expected": "mock", "last_rx_s": 0.0}
 
 
 BALL_BGR = {"red": (106, 113, 192), "blue": (181, 143, 111), "green": (122, 160, 121)}   # 대시보드 물빠진 공 색
 TRAY_MIN_CONF = 0.45          # 쟁반 안내에 쓸 최소 점수 (색 규칙: 경계 색 0.4 는 제외)
 
-
-MAX_VIEWS = 4                 # 카메라 칸 분할: 1~4 (1번 칸 = 손 카메라)
-VIEW_SIZE = (640, 480)        # 추가 카메라 해상도: 웹캠 여러 대를 한 USB 허브에 꽂아도 대역폭이 남도록 작게 + MJPG
 
 
 def draw_tray_items(vis, tray: dict, k: float, th: int) -> None:
@@ -362,108 +376,6 @@ def draw_tray_items(vis, tray: dict, k: float, th: int) -> None:
         if picked:
             ty = by - int(14 * k) if by > int(50 * k) else by + bh + int(64 * k)
             cv2.putText(vis, "PICK THIS", (bx, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.9 * k, c, th + 1, cv2.LINE_AA)
-
-
-class ViewCam:
-    """분할 화면의 추가 카메라 한 대 (웹캠 번호 또는 시험용 사진·영상 경로). 자기 스레드에서 읽고 JPEG 로 보낸다."""
-
-    def __init__(self, rt: "Runtime", slot: int, src):
-        self.rt, self.slot, self.src = rt, slot, src
-        self.frame = None
-        self.jpeg: bytes | None = None
-        self.error = ""
-        self.fps = 0.0
-        self.alive = True
-        threading.Thread(target=self._loop, daemon=True).start()
-
-    def stop(self) -> None:
-        self.alive = False
-
-    def _open(self):
-        src = self.src
-        if isinstance(src, str) and not src.isdigit():
-            img = cv2.imread(src)
-            if img is not None:
-                return "image", img
-            cap = cv2.VideoCapture(src)                      # 영상 파일
-            return ("cap", cap) if cap.isOpened() else (None, None)
-        idx = int(src)
-        if idx in self.rt.cam_disabled:
-            return None, None
-        cap = cv2.VideoCapture(idx)
-        if cap.isOpened():
-            # 웹캠 여러 대: 압축(MJPG) + 작은 해상도로 USB 대역폭을 나눠 씀 (지원 안 하는 카메라는 무시하고 기본값)
-            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, VIEW_SIZE[0])
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, VIEW_SIZE[1])
-            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            return "cap", cap
-        cap.release()
-        return None, None
-
-    def _loop(self) -> None:
-        kind, src = None, None
-        last = time.perf_counter()
-        fails = 0
-        while self.alive and self.rt.running:
-            if self.src == self.rt.camera_index:             # 손 카메라와 같은 번호 → 다시 열지 않고 그 영상을 씀
-                self.frame, self.jpeg, self.error, self.fps = self.rt.frame, self.rt.jpeg, self.rt.cam_error, self.rt.fps
-                time.sleep(0.07)
-                continue
-            if kind == "cap" and self.off():               # 대시보드에서 이 카메라를 끔 → 바로 놓아 줌
-                src.release()
-                kind, src = None, None
-            if kind is None:
-                kind, src = self._open()
-                if kind is None:
-                    self.error = "꺼 둔 카메라입니다" if self.off() else f"카메라 {self.src}번이 연결되지 않았습니다"
-                    self.frame = self.jpeg = None
-                    time.sleep(2.0)
-                    continue
-                self.error = ""
-                fails = 0
-            if kind == "image":
-                frame = src.copy()
-                time.sleep(0.1)
-            else:
-                ok, frame = src.read()
-                if not ok:
-                    if not str(self.src).isdigit():          # 영상 파일 끝 → 처음부터
-                        src.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                        continue
-                    fails += 1
-                    if fails > 40:
-                        src.release()
-                        kind, src = None, None
-                    time.sleep(0.05)
-                    continue
-                fails = 0
-            self.frame = frame
-            vis = frame.copy()
-            h, w = vis.shape[:2]
-            k = max(1.0, w / 640)
-            th = max(2, int(2 * k))
-            if self.rt.tray_slot == self.slot and self.rt.DRAW_IN_VIDEO:
-                draw_tray_items(vis, self.rt.task.tray, k, th)
-            ok2, buf = cv2.imencode(".jpg", vis, [cv2.IMWRITE_JPEG_QUALITY, 75])
-            if ok2:
-                self.jpeg = buf.tobytes()
-            now = time.perf_counter()
-            self.fps = 0.9 * self.fps + 0.1 / max(now - last, 1e-3)
-            last = now
-            if kind == "cap":
-                time.sleep(0.01)
-        if kind == "cap" and src is not None:
-            src.release()
-
-    def off(self) -> bool:
-        return str(self.src).isdigit() and int(self.src) in self.rt.cam_disabled
-
-    def info(self) -> dict:
-        return {"slot": self.slot, "src": self.src, "ok": self.jpeg is not None and not self.error, "off": self.off(),
-                "error": self.error, "fps": round(self.fps, 1),
-                "shared": self.src == self.rt.camera_index,
-                "size": [self.frame.shape[1], self.frame.shape[0]] if self.frame is not None else None}
 
 
 class Runtime:
@@ -489,8 +401,6 @@ class Runtime:
         self.task.palm_crop = self._palm_crop                  # VLM 에 보여 줄 손 영역 사진
         self.task.on_grip_approved = lambda img: self.start_describe(img, "손 위 (쥐기 승인 직후)")
         self.vlm_detail: dict | None = None                    # VLM 관찰 (여러 정보) 마지막 결과
-        self._locating = False
-        self.locate_status: dict | None = None                 # [손 자동 찾기] 진행·결과
         self.voice_status: dict = {"phase": "off"}            # 음성 입력 (팀원 vlm_go.py 의 Voice 그대로)
         self._voice = None
         threading.Thread(target=self._voice_warmup, daemon=True).start()
@@ -535,221 +445,22 @@ class Runtime:
         self._load_settings()
         self.estop.start()
         if not self.estop.cfg:
-            self.task._log("SYS", "비상정지 스위치 미등록 — 화면의 [비상 정지]·Space 와 micro:bit A+B 만 쓸 수 있습니다")
+            self.task._log("SYS", "비상정지 스위치 연결 끊김 (등록 안 됨) — 화면의 [비상 정지]·Space 와 micro:bit A+B 만 쓸 수 있습니다")
         self.recv_bg = None
-        self.manual_bg = None
         self.running = True
         self._cam_gen = 0                 # 카메라 스레드 세대: 멈춘 스레드를 버리고 새로 시작할 때 증가
         self._cam_opened_t = 0.0
         self._last_frame_t = 0.0
-        # 분할 화면: 2~4번 칸에 추가 카메라 (설정에 저장), 그중 한 칸을 쟁반으로
-        st = self.read_settings()
-        # 기본은 1분할 (여러 카메라는 탭으로 하나씩). 예전 설정의 분할 수는 한 번만 1로 되돌림
-        self.split = max(1, min(MAX_VIEWS, int(st.get("split", 1)))) if st.get("layout_v2") else 1
-        self.views: dict[int, ViewCam] = {}
-        self.tray_slot: int | None = st.get("tray_slot")
-        self._tray_view_items: list[dict] = []
-        # 화면 배치: CAM 1~4 자리에 어떤 칸을 둘지 ("hand" = 손 카메라, "2"~"4" = 추가 카메라)
-        order = [str(x) for x in (st.get("view_order") or [])]
-        self.view_order = order if sorted(order) == ["2", "3", "4", "hand"] else ["hand", "2", "3", "4"]
         threading.Thread(target=self._camera_loop, args=(0,), daemon=True).start()
         threading.Thread(target=self._infer_loop, daemon=True).start()
         threading.Thread(target=self._task_loop, daemon=True).start()
-        threading.Thread(target=self._tray_view_loop, daemon=True).start()
-        self.auto_cams = bool(st.get("auto_cams", True))   # 카메라가 새로 잡히면 빈 CAM 칸에 자동으로 띄움
-        self._probe_lock = threading.Lock()
-        threading.Thread(target=self._discovery_loop, daemon=True).start()
-        for k, src in (st.get("view_sources") or {}).items():
-            if src is not None and 2 <= int(k) <= MAX_VIEWS:
-                self.views[int(k)] = ViewCam(self, int(k), src)
 
-    # ---- 분할 화면 ----
-    def set_view(self, slot: int, src) -> dict:
-        if not 2 <= slot <= MAX_VIEWS:
-            return {"ok": False, "reply": "칸 번호가 잘못됐습니다"}
-        old = self.views.pop(slot, None)
-        if old is not None:
-            old.stop()
-        if src in (None, "", "none"):
-            if self.tray_slot == slot:
-                self.tray_slot = None
-            msg = f"{slot}번 칸을 비웠습니다"
-        else:
-            src = int(src) if str(src).isdigit() else str(src)
-            self.views[slot] = ViewCam(self, slot, src)
-            msg = f"{slot}번 칸: 카메라 {src}" + (" (손 카메라와 같은 영상)" if src == self.camera_index else "")
-        self._save_views()
-        self.task._log("SYS", msg)
-        return {"ok": True, "reply": msg}
 
-    def visible_slots(self) -> list[str]:
-        return self.view_order[: self.split]
 
-    def set_split(self, n: int) -> dict:
-        self.split = max(1, min(MAX_VIEWS, int(n)))
-        self._save_views()                   # 보이지 않는 칸의 카메라도 계속 연결 (탭으로 바로 볼 수 있게 · 쟁반 인식 유지)
-        return {"ok": True, "reply": f"카메라 {self.split}분할"}
 
-    def set_tray_slot(self, slot) -> dict:
-        slot = int(slot) if slot not in (None, "", "none") else None
-        if slot is not None and slot not in self.views:
-            return {"ok": False, "reply": "먼저 그 칸에 카메라를 고르십시오"}
-        self.tray_slot = None if slot == self.tray_slot else slot          # 같은 칸을 다시 누르면 해제
-        self._save_views()
-        active = getattr(self.task, "vlm_active", None)
-        how = "팀원 VLM" if callable(active) and active() else "색 규칙"
-        msg = f"{self.tray_slot}번 칸을 쟁반 카메라로 씁니다 (색은 {how})" if self.tray_slot else "쟁반 카메라 해제 — 손 카메라 화면에서 찾습니다"
-        self.task._log("SYS", msg)
-        return {"ok": True, "reply": msg}
 
-    def _tray_view(self):
-        """쟁반으로 지정한 칸 (손 카메라와 다른 카메라일 때만)"""
-        tv = self.views.get(self.tray_slot) if self.tray_slot else None
-        return tv if tv is not None and tv.src != self.camera_index else None
 
-    def _tray_view_loop(self) -> None:
-        """쟁반 칸: 손 카메라가 없어도 따로 돈다. 요청 중일 때만 초당 5번 색 규칙으로 공을 찾음."""
-        while self.running:
-            time.sleep(0.2)
-            tv = self._tray_view()
-            if tv is None or self.yolo is not None:
-                continue
-            active = self.task.target is not None and self.task.state in ("REQUEST", "RECEIVE")
-            tf = tv.frame
-            if not active or tf is None:
-                self._tray_view_items = []
-            else:
-                fw = tf.shape[1]
-                found = find_balls(tf)
-                if self.task.vlm_active():
-                    found = self._vlm_color_items(tf, found)
-                self._tray_view_items = [{"label": d["label"], "conf": d["conf"], "box": d["box"],
-                                          "xn": round((d["box"][0] + d["box"][2] / 2) / fw, 3)}
-                                         for d in found
-                                         if d["label"] == "pending" or d["conf"] >= TRAY_MIN_CONF]
-            with self.lock:
-                self.task.update_tray(list(self._tray_view_items))
 
-    def set_view_order(self, order) -> dict:
-        order = [str(x) for x in (order or [])]
-        if sorted(order) != ["2", "3", "4", "hand"]:
-            return {"ok": False, "reply": "배치가 잘못됐습니다"}
-        self.view_order = order
-        self._save_views()
-        return {"ok": True, "reply": "카메라 배치를 바꿨습니다"}
-
-    # ---- 카메라 자동 감지: 운영체제가 아는 카메라 수가 바뀌면 한 번만 열어 보고 빈 칸에 배치 ----
-    @staticmethod
-    def os_camera_count() -> int | None:
-        """카메라를 열지 않고 (불이 켜지지 않게) 연결된 카메라 수만 셈. 모르면 None."""
-        import platform
-        import subprocess
-        try:
-            if platform.system() == "Windows":
-                r = subprocess.run(["powershell", "-NoProfile", "-Command",
-                                    "@(Get-PnpDevice -PresentOnly -Class Camera,Image -ErrorAction SilentlyContinue).Count"],
-                                   capture_output=True, text=True, timeout=8,
-                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                return int(r.stdout.strip() or 0)
-            if platform.system() == "Linux":
-                from glob import glob
-                return len(glob("/sys/class/video4linux/video*"))
-            return len(Runtime.device_names())
-        except Exception:
-            return None
-
-    def probe_cameras(self) -> list[int]:
-        """지금 열리는 카메라 번호들 (쓰는 중인 카메라는 다시 열지 않고 그대로 포함)."""
-        with self._probe_lock:
-            in_use = self.cameras_in_use()
-            found, misses = [], 0
-            for idx in range(self.MAX_CAMERAS):
-                if idx in self.cam_disabled:
-                    continue
-                if idx in in_use:                       # 쓰는 중인 카메라는 다시 열지 않음 (윈도우는 한 프로그램만 열 수 있음)
-                    role = in_use[idx]
-                    v = self.views.get(int(role[4:])) if role.startswith("view") else None
-                    alive = (self.jpeg is not None or not self.cam_error) if role == "hand" else                         (v is not None and (v.jpeg is not None or not v.error))
-                    if alive:
-                        found.append(idx)
-                        misses = 0
-                    else:
-                        misses += 1
-                    continue
-                cap = cv2.VideoCapture(idx)
-                ok = cap.isOpened() and cap.read()[0]
-                cap.release()
-                if ok:
-                    found.append(idx)
-                    misses = 0
-                else:
-                    misses += 1
-                    if misses >= 3 and idx >= 2:
-                        break
-            return found
-
-    def auto_place(self, found: list[int]) -> list[str]:
-        """찾은 카메라를 CAM 칸에: 손 카메라는 지금 번호가 살아 있으면 그대로, 아니면 첫 번째 카메라.
-        나머지는 CAM 순서대로 빈 칸에 (분할 수는 바꾸지 않음 — 화면에서는 탭으로 하나씩 봄, 최대 4대)."""
-        notes = []
-        if not found:
-            return notes
-        if self.camera_index not in found and not self.camera_off():   # 일부러 끈 손 카메라는 바꾸지 않음
-            new_hand = found[0]
-            if new_hand != self.camera_index:
-                self.select_camera("hand", new_hand)
-                notes.append(f"손 카메라 → {new_hand}번")
-        shown = {v.src for v in self.views.values()}
-        extra = [i for i in found if i != self.camera_index and i not in shown]
-        if not extra:
-            return notes
-        for idx in extra:
-            free = [k for k in self.view_order if k != "hand" and int(k) not in self.views]
-            if not free:
-                notes.append(f"{idx}번은 칸이 모자라 띄우지 못함 (최대 {MAX_VIEWS}칸)")
-                continue
-            self.set_view(int(free[0]), idx)
-            notes.append(f"{idx}번 → CAM {self.view_order.index(free[0]) + 1}")
-        return notes
-
-    def _discovery_loop(self) -> None:
-        last = None
-        time.sleep(3.0)                                  # 손 카메라가 먼저 열리도록
-        while self.running:
-            n = self.os_camera_count()
-            if self.auto_cams and (n is None and last is None or n is not None and n != last):
-                try:
-                    found = self.probe_cameras()
-                    if n:                                # 카메라 한 대가 번호 두 개로 열리는 경우가 있어 운영체제가 센 수까지만
-                        keep = [i for i in found if i == self.camera_index][:1]
-                        found = keep + [i for i in found if i not in keep][: max(0, n - len(keep))]
-                    notes = self.auto_place(found)
-                    if notes:
-                        self.task._log("SYS", "[카메라 자동] " + " · ".join(notes))
-                    elif last is not None and n is not None and n < last:
-                        self.task._log("SYS", "[카메라 자동] 카메라가 빠졌습니다 — 다시 꽂으면 그 칸에 다시 연결됩니다")
-                except Exception as exc:
-                    self.task._log("ERR", f"[카메라 자동] 찾기 오류: {exc.__class__.__name__}")
-            last = n if n is not None else (last if last is not None else -1)
-            time.sleep(4.0 if n is not None else 15.0)
-
-    def set_auto_cams(self, on: bool) -> dict:
-        self.auto_cams = bool(on)
-        self._save_settings(auto_cams=self.auto_cams)
-        notes = []
-        if self.auto_cams:
-            notes = self.auto_place(self.probe_cameras())
-        msg = ("카메라 자동 배치 켬" + (" — " + " · ".join(notes) if notes else "")) if self.auto_cams else "카메라 자동 배치 끔"
-        self.task._log("SYS", msg)
-        return {"ok": True, "reply": msg}
-
-    def _save_views(self) -> None:
-        self._save_settings(split=self.split, layout_v2=True, tray_slot=self.tray_slot, view_order=self.view_order,
-                            view_sources={str(k): v.src for k, v in self.views.items()})
-
-    def view_jpeg(self, slot: int):
-        v = self.views.get(slot)
-        return v.jpeg if v is not None else None
 
     # ---- settings ----
     def _load_roi(self):
@@ -866,80 +577,7 @@ class Runtime:
             self.voice_status = {"phase": "fail", "msg": f"음성 입력 오류: {exc.__class__.__name__}", "t": time.time()}
             self.task._log("ERR", f"[음성] 오류: {exc}")
 
-    # ---- [손 자동 찾기]: 손을 쥐었다 펴서 움직인 자리 = 로봇 손 → VLM 이 확인 → 손 영역으로 ----
-    def locate_hand(self) -> dict:
-        if self._locating:
-            return {"ok": False, "reply": "이미 손을 찾는 중입니다"}
-        if self.task.state != "IDLE" or self.task.stopped or self.task._awaiting:
-            return {"ok": False, "reply": "대기 중일 때만 찾을 수 있습니다 (로봇이 움직입니다)"}
-        if not self.link.connected:
-            return {"ok": False, "reply": "로봇이 연결되지 않았습니다"}
-        if not self._camera_ok():
-            return {"ok": False, "reply": "손 카메라 영상이 없습니다"}
-        self._locating = True
-        self.locate_status = {"phase": "moving", "msg": "손을 쥐었다 펴서 위치를 찾는 중"}
-        threading.Thread(target=self._locate_hand_run, daemon=True).start()
-        return {"ok": True, "reply": "손을 한 번 쥐었다 펴서 위치를 찾습니다 — 손 주변을 비워 주십시오"}
 
-    def _move_and_wait(self, cmd: str, timeout: float = 6.0) -> bool:
-        with self.lock:
-            if not self.task._send(cmd):
-                return False
-        t0 = time.monotonic()
-        while self.task._awaiting and time.monotonic() - t0 < timeout:
-            time.sleep(0.05)
-        time.sleep(0.4)                                   # 흔들림이 멎을 때까지
-        return not self.task._awaiting
-
-    def _still_frame(self, n: int = 5):
-        frames = []
-        for _ in range(n):
-            if self.frame is not None:
-                frames.append(self.frame.copy())
-            time.sleep(0.06)
-        return np.median(np.stack(frames), axis=0).astype(np.uint8) if frames else None
-
-    def _locate_hand_run(self) -> None:
-        log = self.task._log
-        try:
-            ok = self._move_and_wait("OPEN")
-            f_open = self._still_frame()
-            ok = ok and self._move_and_wait("GRIP")
-            f_grip = self._still_frame()
-            ok = ok and self._move_and_wait("OPEN")
-            f_open2 = self._still_frame()
-            if not ok:
-                self.locate_status = {"phase": "fail", "msg": "로봇이 응답하지 않아 찾지 못했습니다"}
-                log("ERR", "[손 자동 찾기] 로봇 응답 없음")
-                return
-            found = hand_zone_from_motion(f_open, f_grip, f_open2)
-            if found is None:
-                self.locate_status = {"phase": "fail", "msg": "손가락 움직임이 화면에 보이지 않습니다 — 카메라가 손을 비추는지 확인하십시오"}
-                log("SYS", "[손 자동 찾기] 움직임을 찾지 못함 — 손 영역은 그대로")
-                return
-            zone, (bx, by, bw, bh) = found
-            vlm = self.task.vlm
-            verdict = ""
-            if vlm is not None and vlm.online:            # 찾은 자리가 정말 로봇 손인지 VLM 이 확인 (예/아니오)
-                self.locate_status = {"phase": "vlm", "msg": "VLM 이 로봇 손인지 확인하는 중", "zone": zone}
-                h, w = f_open.shape[:2]
-                gx, gy = bw * 0.35, bh * 0.35
-                crop = f_open[int(max(0, by - gy)):int(min(h, by + bh + gy)), int(max(0, bx - gx)):int(min(w, bx + bw + gx))]
-                v = vlm.ask_team(crop, "로봇 손") if crop.size else {"found": None, "seconds": 0}
-                if v["found"] is False:
-                    self.locate_status = {"phase": "fail", "msg": "VLM: 찾은 자리가 로봇 손이 아닙니다 — 적용하지 않음", "zone": zone}
-                    log("SYS", f"[손 자동 찾기] 움직임 자리 {zone} — VLM 이 로봇 손이 아니라고 판단 ({v['seconds']}s), 적용 안 함")
-                    return
-                verdict = f" · VLM 확인 {v['seconds']}s" if v["found"] else " · VLM 응답 없음"
-            self.set_roi(*zone)
-            self.locate_status = {"phase": "done", "msg": f"로봇 손을 찾아 손 영역으로 정했습니다{verdict}", "zone": zone,
-                                  "t": time.monotonic()}
-            log("SYS", f"[손 자동 찾기] 손 영역 = ({', '.join(f'{float(z):.2f}' for z in zone)}){verdict}")
-        except Exception as exc:
-            self.locate_status = {"phase": "fail", "msg": f"찾기 오류: {exc.__class__.__name__}"}
-            log("ERR", f"[손 자동 찾기] 오류: {exc}")
-        finally:
-            self._locating = False
 
     def _palm_crop(self, margin: float = 0.12):
         """손 영역(+여유)을 잘라 VLM 에 보여 줄 사진"""
@@ -952,17 +590,6 @@ class Runtime:
         c = f[int(max(0, y0 - my) * h):int(min(1, y1 + my) * h), int(max(0, x0 - mx) * w):int(min(1, x1 + mx) * w)]
         return c.copy() if c.size else None
 
-    def set_roi(self, x0, y0, x1, y1) -> bool:
-        x0, x1 = sorted((max(0.0, min(1.0, float(x0))), max(0.0, min(1.0, float(x1)))))
-        y0, y1 = sorted((max(0.0, min(1.0, float(y0))), max(0.0, min(1.0, float(y1)))))
-        if x1 - x0 < 0.05 or y1 - y0 < 0.05:
-            return False
-        self.palm_roi = (round(float(x0), 3), round(float(y0), 3), round(float(x1), 3), round(float(y1), 3))
-        if self.task.state in ("RECEIVE", "VERIFY"):
-            self.task.rebaseline = True                   # 손 영역을 옮겼으면 빈 손 기준도 다시
-        self.ROI_FILE.parent.mkdir(parents=True, exist_ok=True)
-        self.ROI_FILE.write_text(json.dumps(self.palm_roi), encoding="utf-8")
-        return True
 
     # ---- drawing ----
     DRAW_IN_VIDEO = False         # True: 예전처럼 영상 안에 상자를 그림 / False: 대시보드가 그림 (한글·같은 디자인)
@@ -996,8 +623,7 @@ class Runtime:
                                   int(self.tray_roi[2] * w), int(self.tray_roi[3] * h))
             cv2.rectangle(vis, (tx0, ty0), (tx1, ty1), (170, 170, 170), 1)
             cv2.putText(vis, "TRAY", (tx0 + 6, ty0 + int(24 * k)), cv2.FONT_HERSHEY_SIMPLEX, 0.6 * k, (170, 170, 170), th)
-        if not (self.tray_slot and self.tray_slot in self.views):
-            draw_tray_items(vis, tray, k, th)
+        draw_tray_items(vis, tray, k, th)
         # 탐지 박스
         for d in self.overlay.get("dets", []):
             bx, by, bw, bh = d["box"]
@@ -1144,7 +770,7 @@ class Runtime:
                 if self.task.rebaseline:                 # VLM: '공 없음' → 지금 화면을 빈 손 배경으로
                     self.task.rebaseline = False
                     self.recv_bg = frame.copy()
-                bg = self.recv_bg if self.recv_bg is not None else self.manual_bg
+                bg = self.recv_bg
                 rule = self.clf.classify(frame, roi=roi, background=bg)
                 if self.task.vlm_active() and roi is not None and bg is not None:
                     res = detect_change(frame, roi, bg)  # 색과 무관하게 '무언가 놓였는지'만 → 판정은 VLM
@@ -1158,11 +784,12 @@ class Runtime:
                 d["rule_label"] = rule.label            # 색 규칙: VLM 교차 확인 · VLM 이 답하지 못할 때 대신
                 d["rule_conf"] = round(float(rule.confidence), 2)
                 d["rule_box"] = list(rule.box) if rule.box else None
-            tray_items = self._tray_items(frame, dets)
+            # 공 · 색은 카메라 화면의 사각 칸(손 영역) 안에서만 찾음 — 칸 밖(쟁반 · 사람 · 배경)은 보지 않음
+            tray_items: list[dict] = []
             px0, py0, px1, py1 = self.palm_roi
-            mx, my = (px1 - px0) * 0.15, (py1 - py0) * 0.15
-            near_palm = (max(0.0, px0 - mx), max(0.0, py0 - my), min(1.0, px1 + mx), min(1.0, py1 + my))
-            balls = find_balls(frame, max_balls=6) if self.yolo is None else                 [x for x in dets if x.get("label") in LABELS]
+            fh, fw = frame.shape[:2]
+            in_palm = lambda b: px0 <= (b[0] + b[2] / 2) / fw <= px1 and py0 <= (b[1] + b[3] / 2) / fh <= py1
+            balls = find_balls(frame, roi=self.palm_roi, max_balls=6) if self.yolo is None else                 [x for x in dets if x.get("label") in LABELS and in_palm(x["box"])]
             if self.task.vlm_active() and self.task.state in ("REQUEST", "RECEIVE", "VERIFY"):
                 balls = self._vlm_color_items(frame, balls)
             with self.lock:
@@ -1236,32 +863,6 @@ class Runtime:
                 out.append({**d, "label": "pending", "conf": 0, "by": "vlm", "box": box})
         return out
 
-    def _tray_items(self, frame, dets) -> list[dict]:
-        """손 영역 밖(또는 지정한 쟁반 영역 안)의 공 탐지.
-        공 위치는 색 덩어리로 찾고, VLM 이 켜져 있으면 색 이름은 팀원 ask_vlm 이 정한다."""
-        if self.yolo is None:
-            if self.task.target is None or self.task.state not in ("REQUEST", "RECEIVE"):
-                return []                           # 요청 중일 때만 찾음
-            if self._tray_view() is not None:
-                return list(self._tray_view_items)   # 쟁반 칸은 자기 스레드(_tray_view_loop)가 찾음
-            dets = find_balls(frame, roi=self.tray_roi, exclude=self.palm_roi)
-        if self.task.vlm_active() and self.task.state in ("REQUEST", "RECEIVE") and self._tray_view() is None:
-            dets = self._vlm_color_items(frame, dets)
-        h, w = frame.shape[:2]
-        px0, py0, px1, py1 = self.palm_roi
-        out = []
-        for d in dets:
-            bx, by, bw, bh = d["box"]
-            cx, cy = (bx + bw / 2) / w, (by + bh / 2) / h
-            in_palm = px0 <= cx <= px1 and py0 <= cy <= py1
-            in_tray = (self.tray_roi[0] <= cx <= self.tray_roi[2] and self.tray_roi[1] <= cy <= self.tray_roi[3]) \
-                if self.tray_roi else not in_palm
-            colored = d["label"] in LABELS and d["conf"] >= TRAY_MIN_CONF
-            if in_tray and not in_palm and (d["label"] == "pending" or colored):
-                tx0, tx1 = (self.tray_roi[0], self.tray_roi[2]) if self.tray_roi else (0.0, 1.0)
-                xn = round(max(0.0, min(1.0, (cx - tx0) / max(1e-6, tx1 - tx0))), 3)   # 쟁반 안 가로 위치 0=왼쪽 끝
-                out.append({"label": d["label"], "conf": round(float(d["conf"]), 2), "box": tuple(d["box"]), "xn": xn})
-        return out
 
     def _task_loop(self) -> None:
         was_connected = self.link.connected
@@ -1343,16 +944,9 @@ class Runtime:
 
     def cameras_in_use(self) -> dict:
         """{번호: 역할} — 지금 이 프로그램이 쓰는 카메라 (다시 열지 않고 최근 프레임으로 미리보기)"""
-        used = {self.camera_index: "hand"}
-        for k, v in self.views.items():
-            if isinstance(v.src, int) and v.src not in used:
-                used[v.src] = f"view{k}"
-        return used
+        return {self.camera_index: "hand"}
 
     def _frame_for_role(self, role: str):
-        if role.startswith("view"):
-            v = self.views.get(int(role[4:]))
-            return v.frame if v is not None else None
         return self.frame
 
     @staticmethod
@@ -1415,10 +1009,6 @@ class Runtime:
         return {"ok": True, "reply": msg}
 
     def select_camera(self, role: str, index: int) -> dict:
-        if role.startswith("view"):                  # 카메라 선택 창에서 분할 칸 고르기
-            if index in self.cam_disabled:
-                return {"ok": False, "reply": f"{index}번은 꺼 둔 카메라입니다 — 먼저 켜 주십시오"}
-            return self.set_view(int(role[4:]), index)
         if role != "hand":
             return {"ok": False, "reply": "고를 수 없는 칸입니다"}
         if index in self.cam_disabled:
@@ -1441,21 +1031,14 @@ class Runtime:
             snap["port"] = self.link.port
             snap["robot"] = self.link.info()
             snap["estop"] = self.estop.status()
-            snap["camera_roles"] = [("hand" if k == "hand" else f"view{k}") for k in self.visible_slots()]
-            snap["view_order"] = list(self.view_order)
-            snap["auto_cams"] = self.auto_cams
             snap["vlm_detail"] = self.vlm_detail
             snap["voice"] = {k: v for k, v in self.voice_status.items() if k != "since"} | (
                 {"elapsed": round(time.time() - self.voice_status["since"], 1)} if "since" in self.voice_status else {})
-            ls = self.locate_status
-            snap["locate"] = ({k: v for k, v in ls.items() if k != "t"} | {"busy": self._locating,
-                              "fresh": ls.get("phase") != "done" or time.monotonic() - ls.get("t", 0) < 5}) if ls else None
             hb = getattr(self, "hand_balls", None) or {"size": None, "balls": []}
             snap["hand_overlay"] = {"size": hb["size"], "palm": list(self.palm_roi),
                                     "balls": [{"label": b["label"], "conf": round(float(b["conf"]), 2),
                                                "box": list(b["box"]), "by": b.get("by") or ""}
-                                              for b in hb["balls"]],
-                                    "tray_here": not (self.tray_slot and self.tray_slot in self.views)}
+                                              for b in hb["balls"]]}
             snap["camera_chosen"] = "camera_index" in self.read_settings()   # 아직 한 번도 고르지 않았으면 선택 창을 띄움
             snap["camera_disabled"] = sorted(self.cam_disabled)
             snap["camera"] = {"index": self.camera_index, "off": self.camera_off(), "error": self.cam_error, "fps": round(self.fps, 1),
@@ -1464,19 +1047,10 @@ class Runtime:
             snap["detector"] = {"name": (f"팀원 vlm_go 의 ask_vlm({self.task.vlm.model}) 이 빨간·파란·초록 공을 각각 보고 색을 정함 · 놓임은 화면 변화로 감지" if vlm_on
                                          else self.detector_info), "yolo": self.yolo is not None,
                                 "labels": list(self.yolo.names.values()) if self.yolo else list(LABELS)}
-            snap["samples"] = self._capture_counts() if self.yolo else self.clf.counts()
             snap["vlm"] = self.task.vlm.status() if self.task.vlm is not None else {"online": False, "note": "--no-vlm"}
-            snap["split"] = self.split
-            snap["views"] = [v.info() for v in sorted(self.views.values(), key=lambda v: v.slot)]
-            snap["tray_slot"] = self.tray_slot if self.tray_slot in self.views else None
             snap["palm_roi"] = list(self.palm_roi)
-            snap["background"] = "receive" if self.recv_bg is not None else ("manual" if self.manual_bg is not None else "none")
             return snap
 
-    CAPTURE_DIR = ROOT / "data" / "captures"
-
-    def _capture_counts(self) -> dict:
-        return {l: len(list((self.CAPTURE_DIR / l).glob("*.jpg"))) for l in LABELS}
 
     def action(self, p: dict) -> dict:
         a = p.get("action")
@@ -1485,37 +1059,8 @@ class Runtime:
             st = self.state()
             st["result"] = out
             return st
-        if a == "locate_hand":                            # [손 자동 찾기]
-            out = self.locate_hand()
-            st = self.state()
-            st["result"] = out
-            return st
-        if a == "describe":                               # 칸의 [관찰] 버튼
-            slot = str(p.get("slot", "hand"))
-            order = self.view_order
-            pos = order.index(slot) + 1 if slot in order else 1
-            if slot == "hand":
-                img = self.frame
-            else:
-                v = self.views.get(int(slot)) if slot.isdigit() else None
-                img = v.frame if v is not None else None
-            out = self.start_describe(img, f"CAM {pos}")
-            st = self.state()
-            st["result"] = out
-            return st
-        if a == "view_auto":
-            out = self.set_auto_cams(bool(p.get("on", not self.auto_cams)))
-            st = self.state()
-            st["result"] = out
-            return st
-        if a in ("view_set", "view_split", "view_tray", "view_order"):
-            try:
-                out = (self.set_view(int(p.get("slot", 0)), p.get("src")) if a == "view_set"
-                       else self.set_split(int(p.get("n", 1))) if a == "view_split"
-                       else self.set_view_order(p.get("order")) if a == "view_order"
-                       else self.set_tray_slot(p.get("slot")))
-            except (TypeError, ValueError):
-                out = {"ok": False, "reply": "값이 잘못됐습니다"}
+        if a == "describe":                               # 카메라 칸의 [관찰] 버튼
+            out = self.start_describe(self.frame, "CAM 1")
             st = self.state()
             st["result"] = out
             return st
@@ -1571,7 +1116,7 @@ class Runtime:
             pre = self.task.vlm.interpret(str(p.get("text", "")))   # VLM 은 느릴 수 있어 잠금 밖에서 먼저
         with self.lock:
             out: dict = {}
-            if (a in ("request", "raw", "confirm", "hand")
+            if (a in ("request", "confirm", "hand")
                     or (a == "manual" and p.get("step") not in ("done", "fail", "idle", "placed", "skip_open", "receive"))) \
                     and not self.link.connected:
                 out = {"ok": False, "reply": "로봇이 연결되지 않았습니다 — USB · 전원을 확인하십시오"}
@@ -1586,6 +1131,12 @@ class Runtime:
                     self.task.confirm_without_camera()
             elif a == "cancel":
                 self.task.cancel()
+            elif a == "reset":                          # 신호등 아래 [리셋]: 작업 · 인식 기준을 모두 처음으로
+                out = self.task.reset()
+                if out.get("ok"):
+                    self.recv_bg = None
+                    with self._color_lock:
+                        self._color_cache.clear()
             elif a == "stop":
                 self.estop.trip("pc", "PC 비상 정지 (화면 버튼 · Space)")
                 self.task.stop()
@@ -1596,36 +1147,6 @@ class Runtime:
                 else:
                     out = {"ok": False, "reply": why}
                     self.task._log("ERR", f"[비상정지] 해제 거절 — {why}")
-            elif a in ("learn", "bg", "roi") and not self._camera_ok():
-                out = {"ok": False, "reply": "카메라가 연결되지 않았습니다"}
-            elif a == "learn" and p.get("label") in LABELS:
-                lbl = p["label"]
-                if self.yolo is not None:
-                    # YOLO 사용 중: 재학습용 사진 저장 (라벨링은 별도)
-                    d = self.CAPTURE_DIR / lbl
-                    d.mkdir(parents=True, exist_ok=True)
-                    cv2.imwrite(str(d / f"{int(time.time() * 1000)}.jpg"), self.frame)
-                    out = {"ok": True, "reply": f"{LABEL_KO[lbl]} 사진 저장 (재학습용)"}
-                else:
-                    ok = self.frame is not None and self.clf.add_sample(self.frame, lbl, background=self.manual_bg)
-                    out = {"ok": bool(ok), "reply": f"{LABEL_KO[lbl]} 샘플 저장" if ok else "공이 안 보입니다"}
-                self.task._log("SYS", f"[데이터] {out['reply']}")
-            elif a == "roi":
-                try:
-                    ok = self.set_roi(p["x0"], p["y0"], p["x1"], p["y1"])
-                except (KeyError, TypeError, ValueError):
-                    ok = False
-                out = {"ok": ok, "reply": "손 영역을 저장했습니다" if ok else "영역이 너무 작습니다"}
-                if ok:
-                    self.task._log("SYS", f"손 영역 지정: {self.palm_roi}")
-            elif a == "bg_clear":
-                self.manual_bg = None
-                out = {"ok": True, "reply": "빈 화면 배경을 지웠습니다"}
-                self.task._log("SYS", "빈 화면(배경) 지움")
-            elif a == "roi_reset":
-                self.palm_roi = self.DEFAULT_ROI
-                self.ROI_FILE.unlink(missing_ok=True)
-                out = {"ok": True, "reply": "손 영역을 기본값으로 되돌렸습니다"}
             elif a == "place_angle":
                 try:
                     ang = max(0, min(180, int(float(p.get("value")))))
@@ -1635,27 +1156,6 @@ class Runtime:
                     self.task._log("SYS", f"내려놓기 손목 각도 → {ang}°")
                 except (TypeError, ValueError):
                     out = {"ok": False, "reply": "각도 형식이 잘못됐습니다"}
-            elif a == "bg":
-                if self.frame is not None:
-                    self.manual_bg = self.frame.copy()
-                    out = {"ok": True, "reply": "빈 화면을 배경으로 저장했습니다"}
-                    self.task._log("SYS", "빈 화면(배경) 저장")
-            elif a == "raw" and str(p.get("cmd", "")).split(",")[0] in ("OPEN", "GRIP", "PLACE", "HOME", "PAN", "NG"):
-                head = str(p["cmd"]).split(",")[0]
-                cmd = head
-                if head in ("PAN", "PLACE"):
-                    try:
-                        arg = str(p["cmd"]).split(",")[1] if "," in str(p["cmd"]) else str(self.task.place_angle)
-                        cmd = f"{head},{max(0, min(180, int(float(arg))))}"
-                    except (IndexError, ValueError):
-                        cmd = None
-                if cmd and self.task.state == "IDLE" and not self.task.stopped and not self.task._awaiting:
-                    self.task._send(cmd)
-                    out = {"ok": True}
-                elif not cmd:
-                    out = {"ok": False, "reply": "각도 형식이 잘못됐습니다"}
-                else:
-                    out = {"ok": False, "reply": "작업 중이거나 정지 상태입니다"}
         st = self.state()
         st["result"] = out
         return st
@@ -1682,14 +1182,12 @@ def make_handler(rt: Runtime):
             if self.path == "/api/state":
                 return self._json(rt.state())
             if self.path.startswith("/api/video"):
-                m = re.search(r"[?&]view=(\d+)", self.path)
-                slot = int(m.group(1)) if m else 0
                 self.send_response(200)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
                 self.end_headers()
                 try:
                     while rt.running:
-                        jpg = rt.view_jpeg(slot) if slot >= 2 else rt.jpeg
+                        jpg = rt.jpeg
                         if jpg:
                             self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n")
                         time.sleep(0.07)
@@ -1711,7 +1209,26 @@ def make_handler(rt: Runtime):
     return functools.partial(H, directory=str(ROOT))
 
 
+def mac_camera_preflight(index: int) -> None:
+    """macOS: 카메라 권한 창은 메인 스레드에서 카메라를 열 때만 뜬다 (OpenCV AVFoundation).
+    이 프로그램은 카메라를 백그라운드 스레드에서 여므로, 시작할 때 메인 스레드에서 한 번 열어 권한을 먼저 받는다."""
+    import platform
+    if platform.system() != "Darwin":
+        return
+    for idx in dict.fromkeys([index, 0]):
+        cap = cv2.VideoCapture(idx)
+        ok = cap.isOpened()
+        cap.release()
+        if ok:
+            return
+    print("[AI-HAND] 카메라를 열지 못했습니다. 시스템 설정 → 개인정보 보호 및 보안 → 카메라 에서 "
+          "이 프로그램을 실행한 앱(터미널 등)을 허용한 뒤, 터미널을 완전히 종료(⌘Q)하고 다시 실행하십시오.")
+
+
 def main() -> None:
+    if sys.version_info < (3, 10):
+        sys.exit(f"[AI-HAND] Python 3.10 이상이 필요합니다 (지금 {sys.version.split()[0]}). "
+                 "https://www.python.org/downloads/ 에서 설치한 뒤 setup_mac.command 를 다시 실행하십시오.")
     ap = argparse.ArgumentParser(description="AiHand 받기 작업 (로컬 인식)")
     ap.add_argument("--port", default="", help="micro:bit 시리얼 포트 (생략하면 자동 탐색 · 재연결)")
     ap.add_argument("--mock", action="store_true", help="로봇 없이 모의 micro:bit로 실행")
@@ -1732,9 +1249,6 @@ def main() -> None:
     ap.add_argument("--point-left", type=float, default=135, help="쟁반 왼쪽 끝을 향하는 손목 각도 (보정)")
     ap.add_argument("--point-right", type=float, default=45, help="쟁반 오른쪽 끝을 향하는 손목 각도 (보정)")
     ap.add_argument("--point-hold", type=float, default=1.5, help="가리킨 채 멈추는 시간 (초)")
-    ap.add_argument("--view", action="append", default=[], metavar="SRC",
-                    help="분할 화면 2·3·4번 칸 카메라 (웹캠 번호 또는 사진·영상 경로, 여러 번 가능)")
-    ap.add_argument("--tray-view", type=int, default=None, help="쟁반으로 쓸 칸 번호 (2~4)")
     ap.add_argument("--http-port", type=int, default=8090)
     ap.add_argument("--no-browser", action="store_true")
     a = ap.parse_args()
@@ -1747,15 +1261,8 @@ def main() -> None:
     tray_roi = tuple(float(v) for v in a.tray_roi.split(",")) if a.tray_roi else None
     if a.camera is None:
         a.camera = int(Runtime.read_settings().get("camera_index", 1))
+    mac_camera_preflight(a.camera)
     rt = Runtime(link, a.camera, model_path=a.model, conf=a.conf, vlm=vlm, tray_roi=tray_roi)
-    if a.view:
-        rt.view_order = ["hand", "2", "3", "4"]
-        rt.set_split(max(rt.split, len(a.view[: MAX_VIEWS - 1]) + 1))
-    for i, src in enumerate(a.view[: MAX_VIEWS - 1], start=2):
-        rt.set_view(i, src)
-    if a.tray_view is not None:
-        rt.tray_slot = None
-        rt.set_tray_slot(a.tray_view)
     if a.point:
         rt.task.set_pointing(a.point_left, a.point_right, a.point_hold)
         rt.task._log("SYS", f"가리키기 켜짐 — 쟁반 왼쪽 끝 {a.point_left:.0f}° · 오른쪽 끝 {a.point_right:.0f}°"

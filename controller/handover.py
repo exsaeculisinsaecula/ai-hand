@@ -89,6 +89,7 @@ class HandoverTask:
         self.on_grip_approved = None            # (손 사진) -> None : VLM 이 쥐기를 승인하면 자세한 관찰을 뒤에서 돌림
         self.rebaseline = False                 # True 면 Runtime 이 지금 화면을 '빈 손' 배경으로 다시 찍음
         self._vlm_retry_at = 0.0                # VLM 이 '공 없음' 이라고 한 뒤 다시 묻기까지
+        self._vlm_misses = 0                    # VLM 이 연달아 '공 없음' 이라고 한 횟수
         self._empty_vlm_started = False
         self.last_decision: dict | None = None  # 최근 판정: VLM 색 · 결과 (화면 설명용)
         self.rule_min_conf = 0.6                # 이 점수 이상일 때만 규칙을 교차 확인에 씀
@@ -269,7 +270,10 @@ class HandoverTask:
             self._point_phase = "back"
             self._send("PAN,90")
 
+    VLM_MISSES_TO_REBASE = 3                    # '공 없음' 이 이만큼 이어지면 그때만 지금 화면을 빈 손 배경으로
+
     def _enter_receive(self) -> None:
+        self._vlm_misses = 0
         self._enter("RECEIVE", f"손을 폈습니다 — {LABEL_KO[self.target]}을 손 영역에 올려 주십시오. 닿으면 쥡니다")
 
     def manual_confirm(self) -> None:
@@ -306,6 +310,33 @@ class HandoverTask:
             else:
                 self._send("HOME")
                 self._enter("HOME", "취소 — 손을 펴고 정면으로 복귀 중", "pass")
+
+    def reset(self) -> dict:
+        """[리셋]: 하던 작업 · 판정 · 기다림을 모두 버리고 처음(손 펴기 · 정면 · 대기)으로. 오늘 실적은 그대로.
+        비상 정지 중에는 하지 않음 — 정지 해제(안전 확인)를 건너뛰지 않게."""
+        if self.stopped:
+            return {"ok": False, "reply": "비상 정지 중입니다 — 먼저 정지를 해제하십시오"}
+        self._vlm_job, self._vlm_hold = None, False
+        self._point_reset()
+        self._rearm_wait = False
+        self._reset_detection()
+        self._vlm_misses, self._vlm_retry_at = 0, 0.0
+        self._empty_vlm_started = False
+        self._check_seen = self._check_total = 0
+        self.target = None
+        self._cycle_t0 = None
+        self.tray = {"items": [], "pick": None}
+        self.last_vlm = self.last_decision = None
+        self.rebaseline = False
+        self._log("SYS", "[리셋] 작업을 처음으로 — 손을 펴고 정면으로 복귀")
+        if self._awaiting:                              # 움직이는 중에 보낸 명령은 펌웨어가 버림 → 끝나면 HOME
+            self._home_after = True
+            self._enter("HOME", "리셋 — 지금 동작이 끝나면 손을 펴고 정면으로 복귀합니다", "pass")
+        elif self._send("HOME"):
+            self._enter("HOME", "리셋 — 손을 펴고 정면으로 복귀 중", "pass")
+        else:                                           # 로봇이 없으면 화면 상태만 처음으로
+            self._enter("IDLE", IDLE_MSG, "pass")
+        return {"ok": True, "reply": "처음 상태로 되돌렸습니다"}
 
     def stop(self) -> None:
         self.stopped = True
@@ -553,19 +584,27 @@ class HandoverTask:
         color = v.get("label")
         seconds = v.get("seconds") or 0
         if v.get("ambiguous"):
-            seen = ", ".join(LABEL_KO[l] for l, fnd in (v.get("founds") or {}).items() if fnd)
-            self._note_decision(False, None, "대기", seconds, ambiguous=True)
-            self._log("SYS", f"[VLM 색] 손 위 색이 겹침 ({seen}, {seconds}s) — 기다림")
-            self._enter("RECEIVE", f"VLM: 색이 겹쳐 보입니다 — {name} 하나만 올려 주십시오", "warn")
-            self._reset_detection()
-            self._vlm_retry_at = self.clock() + 2.5
-            self.rebaseline = True
-            return
+            trues = [l for l, fnd in (v.get("founds") or {}).items() if fnd]
+            seen = ", ".join(LABEL_KO[l] for l in trues)
+            rule, rule_conf = src.get("rule_label"), float(src.get("rule_conf") or 0.0)
+            if rule in trues and rule_conf >= self.rule_min_conf:
+                # 작은 모델은 한 공에 두 색을 true 라고 하기도 함 → 그중 하나를 색 규칙이 확실히 고르면 그 색으로
+                self._log("SYS", f"[VLM 색] 두 색으로 답함 ({seen}) — 색 규칙 {LABEL_KO[rule]} {rule_conf:.2f} 로 고름")
+                color = rule
+            else:
+                # 공은 그대로 있으므로 배경을 다시 찍지 않음 (찍으면 공이 '빈 손' 이 되어 다시는 쥐지 않음)
+                self._note_decision(False, None, "대기", seconds, ambiguous=True)
+                self._log("SYS", f"[VLM 색] 손 위 색이 겹침 ({seen}, {seconds}s) — 잠시 뒤 다시 물음")
+                self._enter("RECEIVE", f"VLM: 색이 겹쳐 보입니다 — 잠시 뒤 다시 확인합니다 ({name} 하나만 올려 주십시오)", "warn")
+                self._reset_detection()
+                self._vlm_retry_at = self.clock() + 2.5
+                return
         saw = LABEL_KO[color] if color in SUPPORTED_SET else "없음"
         hit = color == self.target
         self.last_vlm = {"kind": "verify", "found": hit, "label": color, "saw": saw,
                          "raw": v.get("raw", ""), "seconds": seconds, "target": self.target}
         if hit:
+            self._vlm_misses = 0
             st["check_agree"] += 1
             self._note_decision(True, color, "쥐기", seconds)
             self._log("SYS", f"[VLM 색] 손 위 {saw} ({seconds}s) — 요청과 같음 → 로봇에 GRIP 전송")
@@ -586,11 +625,18 @@ class HandoverTask:
             self._send("NG")
             return
         self._note_decision(False, None, "대기", seconds)
-        self._log("SYS", f"[VLM 색] 손 위 공 없음 ({seconds}s) — 계속 기다림")
+        self._vlm_misses += 1
         self._enter("RECEIVE", f"VLM: 손 위에 {name}이 보이지 않습니다 — {name}을 손바닥에 올려 주십시오", "warn")
         self._reset_detection()
         self._vlm_retry_at = self.clock() + 2.5
-        self.rebaseline = True                           # 지금 화면을 새 '빈 손' 기준으로 → 바뀐 배경 때문에 계속 묻지 않음
+        if self._vlm_misses >= self.VLM_MISSES_TO_REBASE:
+            # 여러 번 연달아 '없음' → 공이 아니라 배경(조명 · 그림자 · 물건)이 바뀐 것으로 보고 지금 화면을 빈 손 기준으로
+            self._vlm_misses = 0
+            self.rebaseline = True
+            self._log("SYS", f"[VLM 색] 손 위 공 없음 ({seconds}s) — {self.VLM_MISSES_TO_REBASE}번 연속이라 지금 화면을 빈 손 배경으로 다시 찍음")
+        else:
+            # 한두 번은 VLM 이 놓친 것일 수 있음 → 배경은 그대로 두고 잠시 뒤 다시 물음 (공이 '빈 손' 이 되지 않게)
+            self._log("SYS", f"[VLM 색] 손 위 공 없음 ({seconds}s) — 잠시 뒤 다시 물음 ({self._vlm_misses}/{self.VLM_MISSES_TO_REBASE})")
 
     def _empty_check(self, res: dict | None, now: float) -> None:
         if res is not None:

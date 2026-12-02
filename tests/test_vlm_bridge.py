@@ -395,6 +395,72 @@ class PointTest(unittest.TestCase):
         self.assertIsNone(t._point_phase)
 
 
+class ScriptedColors(FakeBridge):
+    """세 색 질문의 답을 차례로 돌려줌: 예) [{"red", "green"}, {"red"}] → 처음엔 두 색(겹침), 다음엔 빨강만"""
+    def __init__(self, answers, **kw):
+        super().__init__(**kw)
+        self.answers = list(answers)
+
+    def ask_team_color(self, img):
+        trues = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        founds = {c: c in trues for c in ("red", "blue", "green")}
+        t = sorted(trues)
+        return {"label": t[0] if len(t) == 1 else None, "founds": founds, "ambiguous": len(t) > 1,
+                "ok": True, "raw": "", "seconds": 1.0}
+
+
+class AutoGripOnRealPipelineTest(unittest.TestCase):
+    """서버(handover_app._infer_loop)와 같은 순서로: 빈 손 배경 → 손 위 공 → 무언가 놓임(detect_change) → VLM 세 색.
+    VLM 이 한 번 헷갈려도(두 색 true / 없음) 공이 그대로 있으면 결국 쥐어야 한다."""
+    ROI = (0.30, 0.22, 0.70, 0.78)
+
+    def run_pipeline(self, answers, seconds=12.0):
+        import tempfile
+        from tests.test_handover import canvas, draw_ball
+        from vision.parts import PartClassifier, detect_change
+        clock, link = FakeClock(), FakeLink()
+        task = HandoverTask(link, clock=clock, vlm=ScriptedColors(answers))
+        task.palm_crop = lambda: np.full((200, 200, 3), 255, np.uint8)
+        task.request("빨간 공 줘", pre=("red", "빨간 공", {"method": "VLM"}))
+        link.rx.append("DONE,OPEN"); task.step(None)
+        empty = canvas()
+        bg = empty.copy()                                      # RECEIVE 에 들어온 순간 = 빈 손 배경
+        ball = draw_ball("red", center=(320, 260), r=40, img=canvas())
+        clf = PartClassifier(data_dir=tempfile.mkdtemp())
+        t_end = clock.t + seconds
+        while clock.t < t_end and task.state in ("RECEIVE", "VERIFY"):
+            clock.t += 0.1
+            frame = ball                                       # 사람이 공을 올려 두고 손을 뺐음
+            if task.rebaseline:                                # 서버와 같음: 지금 화면을 새 '빈 손' 배경으로
+                task.rebaseline = False
+                bg = frame.copy()
+            rule = clf.classify(frame, roi=self.ROI, background=bg)
+            res = detect_change(frame, self.ROI, bg).to_dict()
+            res.update(motion=0.0, rule_label=rule.label, rule_conf=round(float(rule.confidence), 2))
+            task.step(res)
+        return task, link
+
+    def test_clear_answer_grips(self):
+        task, link = self.run_pipeline([{"red"}])
+        self.assertIn("GRIP", link.sent)
+
+    def test_ambiguous_once_then_clear_still_grips(self):
+        task, link = self.run_pipeline([{"red", "green"}, {"red"}])
+        self.assertIn("GRIP", link.sent, [l["text"] for l in task.logs][-6:])
+
+    def test_missed_once_then_clear_still_grips(self):
+        task, link = self.run_pipeline([set(), {"red"}])
+        self.assertIn("GRIP", link.sent, [l["text"] for l in task.logs][-6:])
+
+    def test_background_change_is_absorbed_after_three_misses(self):
+        """공이 아니라 배경이 바뀐 경우(VLM 이 계속 '없음'): 3번 뒤에는 빈 손 배경을 다시 찍고 묻기를 멈춤"""
+        task, link = self.run_pipeline([set()], seconds=30.0)
+        self.assertNotIn("GRIP", link.sent)
+        self.assertEqual(task.state, "RECEIVE")
+        misses = [l["text"] for l in task.logs if "손 위 공 없음" in l["text"]]
+        self.assertEqual(len(misses), 3, misses)               # 4번째는 묻지 않음 (배경이 됨)
+
+
 if __name__ == "__main__":
     unittest.main()
 

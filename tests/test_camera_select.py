@@ -46,7 +46,7 @@ def make_runtime(tmp):
     rt._cam_switch = False
     rt.cam_disabled = set()
     rt.frame = np.zeros((480, 640, 3), np.uint8)    # 1번(지금 쓰는 카메라)의 최근 프레임
-    rt.views, rt.tray_slot = {}, None               # 분할 화면 칸 (없음)
+
     return rt
 
 
@@ -91,41 +91,6 @@ class CameraSelectTests(unittest.TestCase):
 
     def test_single_camera_mode_has_no_tray_role(self):
         self.assertFalse(self.rt.select_camera("tray", 2)["ok"])
-
-
-if __name__ == "__main__":
-    unittest.main()
-
-
-class TwoCameraSelectTests(unittest.TestCase):
-    def setUp(self):
-        import handover_app_2cam as two
-        self.tmp = tempfile.TemporaryDirectory()
-        self.patch_file = mock.patch.object(app.Runtime, "SETTINGS_FILE", Path(self.tmp.name) / "s.json")
-        self.patch_file.start()
-        rt = two.Runtime2Cam.__new__(two.Runtime2Cam)
-        rt.task = FakeTask()
-        rt.camera_index, rt._cam_switch = 1, False
-        rt.cam_disabled = set()
-        rt.tray_source, rt._tray_switch = 2, False
-        rt.frame = np.zeros((480, 640, 3), np.uint8)
-        rt.tray_frame = np.zeros((480, 640, 3), np.uint8)
-        self.rt = rt
-
-    def tearDown(self):
-        self.patch_file.stop()
-        self.tmp.cleanup()
-
-    def test_roles_in_use(self):
-        self.assertEqual(self.rt.cameras_in_use(), {1: "hand", 2: "tray"})
-
-    def test_tray_switch_and_conflicts(self):
-        self.assertFalse(self.rt.select_camera("tray", 1)["ok"])      # 손 카메라와 같은 번호 거부
-        self.assertFalse(self.rt.select_camera("hand", 2)["ok"])      # 쟁반 카메라와 같은 번호 거부
-        self.assertTrue(self.rt.select_camera("tray", 3)["ok"])
-        self.assertEqual(self.rt.tray_source, 3)
-        self.assertTrue(self.rt._tray_switch)
-        self.assertEqual(app.Runtime.read_settings()["tray_camera"], 3)
 
 
 class CameraPowerTests(unittest.TestCase):
@@ -229,97 +194,5 @@ class PortDiscoveryTests(unittest.TestCase):
             self.assertEqual(app.RobotLink.list_microbit_ports(), ["/dev/ttyACM0"])
 
 
-class FakeView:
-    """ViewCam 대역 (스레드·카메라 없이)"""
-
-    def __init__(self, rt, slot, src):
-        self.slot, self.src, self.stopped = slot, src, False
-
-    def stop(self):
-        self.stopped = True
-
-
-class MultiCamTests(unittest.TestCase):
-    """CAM 1~4 분할 화면: 칸에 카메라 넣기 · 자리 바꾸기 · 분할 줄이면 닫기 · 쟁반 칸"""
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.patches = [mock.patch.object(app.Runtime, "SETTINGS_FILE", Path(self.tmp.name) / "s.json"),
-                        mock.patch.object(app, "ViewCam", FakeView)]
-        for p in self.patches:
-            p.start()
-        self.rt = make_runtime(self.tmp.name)
-        self.rt.split, self.rt.view_order = 4, ["hand", "2", "3", "4"]
-
-    def tearDown(self):
-        for p in self.patches:
-            p.stop()
-        self.tmp.cleanup()
-
-    def test_set_view_and_saved(self):
-        self.assertTrue(self.rt.set_view(3, "2")["ok"])
-        self.assertEqual(self.rt.views[3].src, 2)                       # 숫자는 웹캠 번호로
-        saved = json.loads(app.Runtime.SETTINGS_FILE.read_text())
-        self.assertEqual(saved["view_sources"], {"3": 2})
-
-    def test_reorder_then_shrink_keeps_cameras_connected(self):
-        self.rt.set_view(2, "0")
-        self.rt.set_view(4, "3")
-        self.assertTrue(self.rt.set_view_order(["4", "hand", "2", "3"])["ok"])   # CAM 1 자리에 4번 칸
-        cam_slot2 = self.rt.views[2]
-        self.rt.set_split(1)                                            # 1분할: 나머지는 탭으로 봄
-        self.assertEqual(sorted(self.rt.views), [2, 4])                 # 숨은 칸 카메라도 연결 유지
-        self.assertFalse(cam_slot2.stopped)
-
-    def test_bad_order_rejected(self):
-        self.assertFalse(self.rt.set_view_order(["hand", "2", "2", "4"])["ok"])
-
-    def test_tray_slot_toggles_and_needs_camera(self):
-        self.assertFalse(self.rt.set_tray_slot(3)["ok"])                # 빈 칸은 쟁반 불가
-        self.rt.set_view(3, "2")
-        self.rt.set_tray_slot(3)
-        self.assertEqual(self.rt.tray_slot, 3)
-        self.rt.set_tray_slot(3)                                        # 다시 누르면 해제
-        self.assertIsNone(self.rt.tray_slot)
-
-    def test_picker_can_fill_a_tile(self):
-        out = self.rt.select_camera("view2", 4)
-        self.assertTrue(out["ok"])
-        self.assertEqual(self.rt.views[2].src, 4)
-
-
-class AutoCamTests(MultiCamTests):
-    """카메라가 새로 잡히면 빈 CAM 칸에 자동 배치"""
-
-    def setUp(self):
-        super().setUp()
-        self.rt.split = 1
-
-    def test_missing_hand_camera_takes_first_found_and_rest_fill_tiles(self):
-        notes = self.rt.auto_place([0, 2, 3])                   # 손 카메라(1번)가 없음
-        self.assertEqual(self.rt.camera_index, 0)
-        self.assertEqual(self.rt.split, 1)                      # 분할은 그대로 (탭으로 하나씩)
-        self.assertEqual(sorted(v.src for v in self.rt.views.values()), [2, 3])
-        self.assertTrue(any("손 카메라" in n for n in notes))
-
-    def test_working_hand_camera_is_kept(self):
-        self.rt.auto_place([1, 4])
-        self.assertEqual(self.rt.camera_index, 1)
-        self.assertEqual([v.src for v in self.rt.views.values()], [4])
-        self.assertEqual(self.rt.split, 1)
-
-    def test_already_shown_cameras_are_not_duplicated(self):
-        self.rt.auto_place([1, 4])
-        self.rt.auto_place([1, 4])
-        self.assertEqual(len(self.rt.views), 1)
-
-    def test_more_than_four_cameras(self):
-        notes = self.rt.auto_place([1, 2, 3, 4, 5])
-        self.assertEqual(self.rt.split, 1)
-        self.assertEqual(len(self.rt.views), 3)
-        self.assertTrue(any("모자라" in n for n in notes))
-
-    def test_switched_off_hand_camera_is_not_replaced(self):
-        self.rt.cam_disabled = {1}
-        self.rt.auto_place([0])
-        self.assertEqual(self.rt.camera_index, 1)
+if __name__ == "__main__":
+    unittest.main()

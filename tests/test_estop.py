@@ -166,14 +166,21 @@ class MonitorTests(unittest.TestCase):
         self.assertTrue(self.es.allow("OPEN"))
         self.assertGreater(self.es.cycles, 5)
 
-    def test_press_stops_within_a_tenth_of_a_second(self):
+    def test_open_circuit_stops_only_after_ten_seconds_and_blocks_new_motion_meanwhile(self):
         run(self.es, self.clock, 0.3)
         self.w.pressed = True
+        run(self.es, self.clock, 9.5)
+        self.assertFalse(self.es.latched)                   # 10초 전에는 정지 신호를 보내지 않음
+        self.assertNotIn("STOP", self.link.sent)
+        self.assertEqual(self.es.input, "checking")
+        self.assertTrue(self.es.status()["connected"])      # 화면에는 아직 '연결됨'
+        self.assertFalse(self.es.allow("OPEN"))             # 그동안 새 동작은 막음
         t0 = self.clock()
         while not self.es.latched and self.clock() - t0 < 1.0:
             self.es.tick()
         self.assertTrue(self.es.latched)
-        self.assertLess(self.clock() - t0, 0.15)
+        self.assertGreaterEqual(self.clock() - 0.3, 10.0 - 0.05)
+        self.assertFalse(self.es.status()["connected"])
         self.assertIn("STOP", self.link.sent)
         self.assertEqual(self.es.input, "open")
         self.assertIn("button", self.es.sources)
@@ -182,10 +189,23 @@ class MonitorTests(unittest.TestCase):
         for cmd in ("STOP", "PING", "VER"):
             self.assertTrue(self.es.allow(cmd), cmd)
 
+    def test_short_glitch_under_ten_seconds_never_stops(self):
+        run(self.es, self.clock, 0.3)
+        for gap in (0.05, 0.5, 3.0, 9.0):                   # 쇼트 · 접촉 불량으로 잠깐 끊김
+            self.w.broken = True
+            run(self.es, self.clock, gap)
+            self.w.broken = False
+            run(self.es, self.clock, 0.5)
+            self.assertFalse(self.es.latched, gap)
+            self.assertEqual(self.es.input, "closed", gap)
+            self.assertTrue(self.es.allow("OPEN"), gap)
+        self.assertNotIn("STOP", self.link.sent)
+        self.assertTrue(any("잠깐 끊겼다가" in t for _, t in self.logs))
+
     def test_releasing_the_button_never_restarts_and_reset_needs_stable_circuit(self):
         run(self.es, self.clock, 0.3)
         self.w.pressed = True
-        run(self.es, self.clock, 0.2)
+        run(self.es, self.clock, 10.2)
         ok, why = self.es.reset()
         self.assertFalse(ok)
         self.assertIn("눌려", why)
@@ -205,14 +225,16 @@ class MonitorTests(unittest.TestCase):
     def test_broken_wire_is_treated_like_a_press(self):
         run(self.es, self.clock, 0.3)
         self.w.broken = True
-        run(self.es, self.clock, 0.2)
+        run(self.es, self.clock, 10.2)
         self.assertTrue(self.es.latched)
         self.assertEqual(self.es.input, "open")
 
     def test_unplugged_adapter_stops_and_is_found_again(self):
         run(self.es, self.clock, 0.3)
         self.w.plugged = False
-        run(self.es, self.clock, 0.2)
+        run(self.es, self.clock, 2.0)
+        self.assertFalse(self.es.latched)                   # 잠깐 빠진 것은 정지하지 않음
+        run(self.es, self.clock, 8.5)
         self.assertTrue(self.es.latched)
         self.assertEqual(self.es.input, "absent")
         self.assertFalse(self.es.reset()[0])
@@ -231,12 +253,12 @@ class MonitorTests(unittest.TestCase):
                 es, *_ = make(clock, [w], cfg=cfg_for(w))
                 run(es, clock, 0.3)
                 w.stuck = stuck
-                run(es, clock, 0.3)
+                run(es, clock, 10.3)
                 self.assertTrue(es.latched)
 
     def test_floating_input_never_looks_healthy(self):
         self.w.floating = True
-        end = self.clock() + 5.0
+        end = self.clock() + 12.0
         seen = set()
         while self.clock() < end:
             self.es.tick()
@@ -264,6 +286,8 @@ class MonitorTests(unittest.TestCase):
         run(self.es, self.clock, 0.3)
         guard = GuardedLink(self.link, self.es)
         self.w.pressed = True
+        while not self.es.latched:
+            self.es.tick()
         run(self.es, self.clock, 0.5)
         fast = self.link.sent.count("STOP")
         self.assertGreaterEqual(fast, 5)                   # 확인 전: 0.05초마다
@@ -369,7 +393,7 @@ class PairingTests(unittest.TestCase):
         run(es, clock, 0.6)
         self.assertTrue(es.reset()[0])                                              # 등록 뒤 정상 해제
         button.pressed = True                                                       # 등록된 회로를 계속 감시
-        run(es, clock, 0.2)
+        run(es, clock, 10.2)
         self.assertTrue(es.latched)
 
     def test_pressed_or_no_contact_finds_nothing(self):
@@ -470,7 +494,7 @@ class MockWorldTests(unittest.TestCase):
         run(es, clock, 0.6)
         self.assertTrue(es.reset()[0])
         world.plugged = False
-        run(es, clock, 0.2)
+        run(es, clock, 10.2)
         self.assertTrue(es.latched)
         self.assertEqual(es.status()["input"], "absent")
 
@@ -511,7 +535,7 @@ class RuntimeSafetyTests(unittest.TestCase):
         run(es, clock, 0.3)
         rt.task.request("파란 공")
         w.pressed = True
-        run(es, clock, 0.2)
+        run(es, clock, 10.2)
         rt._safety_step(True)
         self.assertTrue(rt.task.stopped)
         self.assertEqual(rt.task.state, "IDLE")

@@ -7,8 +7,10 @@
      출력선(RTS 또는 DTR)과 입력선(CTS · DSR · DCD · RI) 사이에 연결한다.
      프로그램이 출력선을 무작위로 켰다 껐다 하고, 입력선이 그대로 따라오는지 1초에 수십 번 확인한다(능동 검사).
        따라옴      = 회로가 살아 있고 버튼이 풀려 있음
-       안 따라옴   = 버튼 눌림 · 전선 끊김 · 접점 고장 · 선이 한쪽 값에 붙음  → 정지
-       어댑터 없음 = 분리 · 고장                                            → 정지
+       안 따라옴   = 버튼 눌림 · 전선 끊김 · 접점 고장 · 선이 한쪽 값에 붙음  → 10초 넘게 계속되면 정지
+       어댑터 없음 = 분리 · 고장                                            → 10초 넘게 계속되면 정지
+     짧은 쇼트 · 접촉 불량으로 잠깐 끊기는 것은 정지하지 않는다 (그동안 새 로봇 명령만 막음).
+     ※ 버튼을 눌러도 소프트웨어 정지는 10초 뒤 — 즉시 멈추는 것은 하드웨어 경로 1) (서보 전원 직렬 접점).
      정상일 때 닫혀 있는 NC 접점을 쓰므로, 배선이 끊겨도 '눌림'과 똑같이 정지한다(fail-safe).
   3) 소프트웨어 잠금: 정지가 걸리면
        - 로봇에 STOP 을 확인 응답(ACK)이 올 때까지 반복해서 보낸다 (펌웨어는 이동 중 USB 를 잠깐씩만 본다)
@@ -25,6 +27,7 @@
 """
 from __future__ import annotations
 
+import sys
 import random
 import threading
 import time
@@ -36,8 +39,8 @@ LINE_PAIRS = [(o, i) for o in OUT_LINES for i in IN_LINES]
 LINE_KO = {"rts": "RTS", "dtr": "DTR", "cts": "CTS", "dsr": "DSR", "cd": "DCD", "ri": "RI"}
 ALLOWED_WHILE_STOPPED = ("STOP", "PING", "VER")
 MICROBIT_VID = 0x0D28
-INPUT_KO = {"unpaired": "미등록", "absent": "연결 안 됨", "closed": "정상", "open": "눌림", "fault": "회로 이상",
-            "pairing": "등록 중", "checking": "확인 중"}
+INPUT_KO = {"unpaired": "연결 끊김", "absent": "연결 끊김", "closed": "연결됨", "open": "연결 끊김", "fault": "연결 끊김",
+            "pairing": "등록 중", "checking": "연결됨"}
 
 
 # ---------------------------------------------------------------- 장치
@@ -161,7 +164,8 @@ class _MockLoopDevice:
 
 # ---------------------------------------------------------------- 비상정지 본체
 class EStop:
-    TRIP_AFTER_FAILS = 2       # 연속 실패 검사 수 → 정지 (USB 지연 한 번에 멈추지 않게, 약 0.1초)
+    TRIP_AFTER_FAILS = 2       # 연속 실패 검사 수 → '끊김 의심' 시작 (USB 지연 한 번은 무시)
+    LOST_AFTER_S = 10.0        # 끊김 · 열림 · 어댑터 없음이 이 시간 넘게 계속돼야 '연결 끊김' 으로 정지 (짧은 쇼트 · 접촉 불량 무시)
     CLOSE_AFTER_OKS = 5        # 정상으로 인정하려면 연속 통과 검사 수 (시작 · 다시 꽂음 · 버튼 풀림)
     RESET_STABLE_S = 0.5       # 해제하려면 회로가 이 시간 동안 계속 정상이어야 함
     WATCHDOG_S = 0.8           # 감시 스레드가 이 시간 넘게 멈추면 정지
@@ -199,8 +203,10 @@ class EStop:
         self.robot_ack = False
         self._stop_tx = 0.0
 
-        self.input = "absent" if self.cfg else "unpaired"
-        self.input_detail = "" if self.cfg else "비상정지 스위치가 등록되지 않았습니다"
+        self.input = "checking" if self.cfg else "unpaired"
+        self.input_detail = "연결 확인 중" if self.cfg else "비상정지 스위치가 등록되지 않았습니다"
+        self._bad_since: float | None = None   # 끊김이 처음 보인 때 (다시 정상이 되면 None)
+        self._bad_args: tuple | None = None
         self.device = None
         self.checker: LoopChecker | None = None
         self.port_now = ""
@@ -402,32 +408,35 @@ class EStop:
         now = self.clock()
         if self.checker is None:
             if now - self._last_open_try < self.REOPEN_S:
+                if self._bad_since is not None and self._bad_args:   # 다시 찾는 사이에도 10초가 되면 바로 정지
+                    self._bad(*self._bad_args)
                 self.sleep(0.02)
                 return
             self._last_open_try = now
             p = match_port(self.cfg, self._ports())
             if p is None:
-                self._set_input("absent", f"어댑터({self.cfg.get('desc') or self.cfg.get('port')})를 찾을 수 없습니다")
-                self.trip("device", "비상정지 스위치 어댑터가 연결되지 않았습니다")
+                self._bad("absent", f"어댑터({self.cfg.get('desc') or self.cfg.get('port')})를 찾을 수 없습니다",
+                          "device", "비상정지 스위치 연결 끊김 — 어댑터가 10초 넘게 연결되지 않았습니다")
                 return
             try:
                 dev = self.opener(p["port"])
             except Exception as exc:
-                self._set_input("absent", f"{p['port']} 를 열 수 없습니다 ({exc.__class__.__name__})")
-                self.trip("device", "비상정지 스위치 어댑터를 열 수 없습니다")
+                self._bad("absent", f"{p['port']} 를 열 수 없습니다 ({exc.__class__.__name__})",
+                          "device", "비상정지 스위치 연결 끊김 — 어댑터를 10초 넘게 열 수 없습니다")
                 return
             self.device, self.port_now = dev, p["port"]
             self.checker = LoopChecker(dev, self.cfg["out"], self.cfg["in"], float(self.cfg.get("settle_s", 0.04)),
                                        clock=self.clock, sleep=self.sleep, rng=self.rng)
             self._fails = self._oks = 0
-            self._set_input("checking", "회로 확인 중")
+            if self.input != "closed" and not self.latched:
+                self._set_input("checking", "회로 확인 중")
             self.log("SYS", f"[비상정지] 스위치 어댑터 연결 ({p['port']} · {LINE_KO[self.cfg['out']]}→{LINE_KO[self.cfg['in']]})")
         try:
             ok, lat = self.checker.check()
         except Exception as exc:
             self._drop_device()
-            self._set_input("absent", f"어댑터 분리 ({exc.__class__.__name__})")
-            self.trip("device", "비상정지 스위치 어댑터가 분리됐습니다")
+            self._bad("absent", f"어댑터 분리 ({exc.__class__.__name__})",
+                      "device", "비상정지 스위치 연결 끊김 — 어댑터가 10초 넘게 분리됐습니다")
             return
         self.cycles += 1
         with self._lock:
@@ -436,6 +445,9 @@ class EStop:
                 self._oks += 1
                 self.latency_ms = round(lat * 1000, 1)
                 if self.input != "closed" and self._oks >= self.CLOSE_AFTER_OKS:
+                    if self._bad_since is not None and not self.latched:
+                        self.log("SYS", f"[비상정지] 잠깐 끊겼다가 돌아왔습니다 ({self.clock() - self._bad_since:.1f}초) — 정지하지 않음")
+                    self._bad_since = None
                     self._set_input("closed", "버튼 풀림 · 회로 정상")
                 if self.input == "closed" and self._ok_since is None:
                     self._ok_since = self.clock()
@@ -444,12 +456,28 @@ class EStop:
                 self._oks = 0
                 self._ok_since = None
                 if self._fails >= self.TRIP_AFTER_FAILS:
-                    self._set_input("open", "회로 열림 — 버튼 눌림 또는 배선 끊김")
-                    self.trip("button", "비상정지 버튼이 눌렸습니다 (또는 배선 끊김)")
+                    self._bad("open", "회로 열림 — 버튼 눌림 또는 배선 끊김",
+                              "button", "비상정지 연결 끊김 — 회로가 10초 넘게 열려 있습니다 (버튼 눌림 또는 배선 끊김)")
+
+    def _bad(self, state: str, detail: str, source: str, msg: str) -> None:
+        """끊김이 보임: LOST_AFTER_S 동안은 '확인 중'(새 명령만 막음), 그 뒤에도 계속이면 '연결 끊김'으로 정지."""
+        with self._lock:
+            now = self.clock()
+            self._bad_args = (state, detail, source, msg)
+            if self._bad_since is None:
+                self._bad_since = now
+            if now - self._bad_since >= self.LOST_AFTER_S:
+                self._set_input(state, detail)
+                self.trip(source, msg)
+            elif self.input in ("closed", "checking"):
+                left = self.LOST_AFTER_S - (now - self._bad_since)
+                self._set_input("checking", f"{detail} — {left:.0f}초 더 끊기면 정지")
 
     def _ports(self) -> list[dict]:
         excl = set(self.exclude_ports() or ())
-        return [p for p in self.lister() if p.get("vid") != MICROBIT_VID and p["port"] not in excl]
+        mac = sys.platform == "darwin"                # 맥의 블루투스 · 디버그 콘솔 포트(USB 아님)는 검사하지 않음
+        return [p for p in self.lister() if p.get("vid") != MICROBIT_VID and p["port"] not in excl
+                and not (mac and p.get("vid") is None)]
 
     # ---- 스위치 등록 ----
     def pair_start(self) -> tuple[bool, str]:
@@ -473,6 +501,7 @@ class EStop:
             if not self.latched:
                 return False, "로봇이 정지된 상태에서만 등록을 지울 수 있습니다 — 먼저 비상정지를 누르십시오"
             self.cfg = None
+            self._bad_since = None
             self._drop_device()
             self._set_input("unpaired", "비상정지 스위치가 등록되지 않았습니다")
             self.port_now = ""
@@ -591,6 +620,7 @@ class EStop:
         self.device, self.port_now = dev, p["port"]
         self.checker = LoopChecker(dev, c["out"], c["in"], settle, clock=self.clock, sleep=self.sleep, rng=self.rng)
         self._fails, self._oks = 0, self.CLOSE_AFTER_OKS
+        self._bad_since = None
         self._set_input("closed", "버튼 풀림 · 회로 정상")
         self._ok_since = self.clock()
         self.on_save(cfg)
@@ -634,6 +664,9 @@ class EStop:
                 "paired": bool(self.cfg),
                 "input": self.input,
                 "input_ko": INPUT_KO.get(self.input, self.input),
+                "connected": bool(self.cfg) and self.input in ("closed", "checking"),
+                "lost_in_s": (round(max(0.0, self.LOST_AFTER_S - (self.clock() - self._bad_since)), 1)
+                              if self._bad_since is not None and self.input == "checking" else None),
                 "detail": self.input_detail,
                 "port": self.port_now or cfg.get("port", ""),
                 "lines": f"{LINE_KO[cfg['out']]}→{LINE_KO[cfg['in']]}" if cfg else "",

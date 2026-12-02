@@ -1,10 +1,7 @@
-opencv-python>=4.9.0
-mediapipe>=0.10.14
+# 공 전달 로봇 (handover_app.py) — setup_windows.bat / setup_mac.command 가 설치함
 pyserial>=3.5
-numpy>=1.26.0
-streamlit>=1.32.0
-# 실물 받기 작업(handover_app.py)
-microfs>=1.4
-# 팀 YOLO 모델 사용 시 (Intel Mac: torch 2.2.2 + numpy<2)
-# torch==2.2.2
-# ultralytics>=8.1.0
+numpy<2
+opencv-python-headless==4.10.0.84
+# 공 YOLO 모델을 쓸 때만 (--model)
+ultralytics
+# 음성 입력을 쓸 때만: vlm_go/requirements-voice.txt

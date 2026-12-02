@@ -362,6 +362,69 @@ class YoloTests(unittest.TestCase):
         self.assertEqual(self.yolo.classify(img, roi=(0.0, 0.0, 0.01, 0.01), dets=dets).label, "none")
 
 
+class ResetTests(unittest.TestCase):
+    """신호등 아래 [리셋]: 어느 단계에서든 처음(대기 · 손 펴기 · 정면)으로"""
+
+    def start(self):
+        clock, link = FakeClock(), FakeLink()
+        task = HandoverTask(link, clock=clock)
+        link.rx.append("DONE,HOME"); task.step(None)
+        task.request("빨간 공 줘")
+        link.rx.append("DONE,OPEN"); task.step(None)
+        self.assertEqual(task.state, "RECEIVE")
+        return task, link, clock
+
+    def test_reset_while_waiting_goes_home_then_idle(self):
+        task, link, clock = self.start()
+        out = task.reset()
+        self.assertTrue(out["ok"])
+        self.assertEqual((task.state, task.target, link.sent[-1]), ("HOME", None, "HOME"))
+        link.rx.append("DONE,HOME"); task.step(None)
+        self.assertEqual(task.state, "IDLE")
+        self.assertEqual(task.done_count + task.fail_count, 0)
+
+    def test_reset_while_moving_waits_for_motion_then_home(self):
+        task, link, clock = self.start()
+        task._send("GRIP")                                 # 움직이는 중
+        task.reset()
+        self.assertEqual(link.sent[-1], "GRIP")            # 펌웨어가 버리므로 지금은 보내지 않음
+        link.rx.append("DONE,GRIP"); task.step(None)
+        self.assertEqual(link.sent[-1], "HOME")
+        link.rx.append("DONE,HOME"); task.step(None)
+        self.assertEqual(task.state, "IDLE")
+
+    def test_reset_refused_during_emergency_stop(self):
+        task, link, clock = self.start()
+        task.stop()
+        self.assertFalse(task.reset()["ok"])
+        self.assertTrue(task.stopped)
+
+
+class DetectChangeSizeTests(unittest.TestCase):
+    """손바닥 위 공은 넉넉한 손 영역(화면 40%×56%)의 1% 안팎 — 그래도 '무언가 놓임' 으로 잡혀야 VLM 에게 물음"""
+    ROI = (0.30, 0.22, 0.70, 0.78)
+
+    def scene(self):
+        rng = np.random.default_rng(1)
+        bg = np.full((720, 1280, 3), 200, np.uint8)
+        cv2.rectangle(bg, (690, 160), (790, 700), (25, 25, 25), -1)            # 검은 로봇 손 (세로)
+        return bg, rng
+
+    def test_small_ball_on_hand_is_detected(self):
+        from vision.parts import detect_change
+        bg, _ = self.scene()
+        for color in ((40, 40, 200), (60, 160, 60), (190, 110, 40)):
+            f = bg.copy()
+            cv2.circle(f, (740, 450), 20, color, -1)                            # 지름 40px
+            self.assertEqual(detect_change(f, self.ROI, bg).label, "object", color)
+
+    def test_camera_noise_and_brightness_shift_are_not_objects(self):
+        from vision.parts import detect_change
+        bg, rng = self.scene()
+        noisy = np.clip(bg.astype(int) + rng.normal(0, 6, bg.shape) + 8, 0, 255).astype(np.uint8)
+        self.assertEqual(detect_change(noisy, self.ROI, bg).label, "none")
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -423,37 +486,6 @@ class ManualBusyTests(unittest.TestCase):
         out = task.manual("req_red")
         self.assertFalse(out["ok"])
         self.assertEqual(task.state, "IDLE")
-
-
-class HandZoneFromMotionTests(unittest.TestCase):
-    """[손 자동 찾기]: 폈을 때와 쥐었을 때 사진 차이로 손 자리 찾기"""
-
-    def frames(self, person_walks=False):
-        from vision.parts import hand_zone_from_motion  # noqa: F401
-        bg = canvas()
-        cv2.rectangle(bg, (0, 380), (640, 480), (40, 40, 40), -1)              # 검은 책상 (움직이지 않음)
-        opened = bg.copy()
-        for i in range(4):                                                     # 펴진 손가락 4개
-            cv2.rectangle(opened, (300 + i * 22, 120), (314 + i * 22, 230), (30, 30, 30), -1)
-        cv2.rectangle(opened, (290, 230), (390, 300), (30, 30, 30), -1)          # 손바닥
-        grip = bg.copy()
-        cv2.rectangle(grip, (290, 200), (390, 300), (30, 30, 30), -1)            # 접힌 손가락이 손바닥 쪽으로
-        opened2 = opened.copy()
-        if person_walks:
-            cv2.rectangle(grip, (20, 20), (120, 200), (90, 60, 40), -1)          # 쥘 때만 사람이 지나감
-        return opened, grip, opened2
-
-    def test_finds_finger_area(self):
-        from vision.parts import hand_zone_from_motion
-        zone, box = hand_zone_from_motion(*self.frames())
-        x0, y0, x1, y1 = zone
-        self.assertTrue(0.40 < (x0 + x1) / 2 < 0.60, zone)                       # 손 가운데
-        self.assertTrue((y0 + y1) / 2 < 380 / 480, zone)                          # 책상이 아님
-
-    def test_no_motion_returns_none(self):
-        from vision.parts import hand_zone_from_motion
-        f = canvas()
-        self.assertIsNone(hand_zone_from_motion(f, f.copy(), f.copy()))
 
 
 class CancelDuringMotionTests(unittest.TestCase):
