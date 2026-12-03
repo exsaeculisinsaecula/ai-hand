@@ -27,15 +27,15 @@
 
 ```mermaid
 flowchart LR
-    A([대기]) -->|"빨간 공 줘"<br/>글자 또는 음성| B[요청<br/>손 펴기]
-    B --> C[받기<br/>손바닥에 공을 기다림]
-    C -->|공이 놓이고 1초 정지| D{확인<br/>VLM: 요청한 색인가?}
-    D -->|맞음| E[잡기<br/>GRIP]
-    D -->|다른 색| F[NG<br/>손목 흔들기]
-    F -->|공을 치우면| C
-    E --> G[내려놓기<br/>손목 180°]
-    G --> H[복귀<br/>정면 90°]
-    H -->|손이 비었는지 확인| A
+    A(["대기"]) -->|"요청: 빨간 공 줘 (글자 · 음성)"| B["요청<br/>손 펴기"]
+    B --> C["받기<br/>손바닥에 공을 기다림"]
+    C -->|"공이 놓이고 1초 정지"| D{"확인<br/>VLM: 요청한 색인가?"}
+    D -->|"맞음"| E["잡기<br/>GRIP"]
+    D -->|"다른 색"| F["NG<br/>손목 흔들기"]
+    F -->|"공을 치우면"| C
+    E --> G["내려놓기<br/>손목 180°"]
+    G --> H["복귀<br/>정면 90°"]
+    H -->|"손이 비었는지 확인"| A
 ```
 
 | 단계 | 하는 일 | 판단하는 것 |
@@ -60,13 +60,13 @@ flowchart LR
         OLL["Ollama<br/>Gemma 3 4B (VLM)"]
     end
     MIC["마이크<br/>(음성 요청)"] --> APP
-    CAM["USB 웹캠<br/>손바닥을 비춤"] -->|영상| APP
+    CAM["USB 웹캠<br/>손바닥을 비춤"] -->|"영상"| APP
     APP <-->|"USB 시리얼<br/>OPEN · GRIP · PLACE · NG · HOME · STOP"| MB["micro:bit<br/>펌웨어 microbit_go.py"]
-    MB -->|서보 신호| HAND["로봇 손<br/>손가락 서보 + 손목 서보"]
+    MB -->|"서보 신호"| HAND["로봇 손<br/>손가락 서보 + 손목 서보"]
     PWR["서보 전원 어댑터"] --> ES1["비상정지 버튼<br/>NC 접점 ①"] --> HAND
-    ES2["비상정지 버튼<br/>NC 접점 ②"] <-->|감시 신호| USBS["USB-시리얼 어댑터<br/>(CH340 · CP2102 등)"] --> APP
+    ES2["비상정지 버튼<br/>NC 접점 ②"] <-->|"감시 신호"| USBS["USB-시리얼 어댑터<br/>(CH340 · CP2102 등)"] --> APP
     APP <--> WEB
-    APP <-->|사진 + 질문| OLL
+    APP <-->|"사진 + 질문"| OLL
 ```
 
 ### 소프트웨어 구성
@@ -86,8 +86,8 @@ flowchart TB
     SRV --> VIS
     SRV --> VLM
     VLM --> TEAM
-    TASK -->|로봇 명령| EST
-    EST -->|허용된 명령만| MBX[(micro:bit)]
+    TASK -->|"로봇 명령"| EST
+    EST -->|"허용된 명령만"| MBX[("micro:bit")]
 ```
 
 ---
