@@ -1,0 +1,435 @@
+{
+ "env": {
+  "date": "2026-12-04",
+  "model": "faster-whisper small (CPU, int8)",
+  "load_s": 1.48,
+  "tts": "Microsoft Heami Desktop (ko-KR)"
+ },
+ "summary": {
+  "None": {
+   "n": 15,
+   "cer_mean": 0.0944,
+   "color_acc": 1.0,
+   "sec_median": 1.06
+  },
+  "10": {
+   "n": 15,
+   "cer_mean": 0.3861,
+   "color_acc": 0.8,
+   "sec_median": 1.058
+  },
+  "0": {
+   "n": 15,
+   "cer_mean": 0.8694,
+   "color_acc": 0.4,
+   "sec_median": 1.105
+  }
+ },
+ "rows": [
+  {
+   "ref": "빨간 공 줘",
+   "hyp": "빨간 공적",
+   "snr": null,
+   "cer": 0.25,
+   "color_ok": true,
+   "seconds": 1.202,
+   "audio_s": 1.8
+  },
+  {
+   "ref": "빨간 공 줘",
+   "hyp": "빨간 컵",
+   "snr": 10,
+   "cer": 0.5,
+   "color_ok": true,
+   "seconds": 1.014,
+   "audio_s": 1.8
+  },
+  {
+   "ref": "빨간 공 줘",
+   "hyp": "빨간 생소",
+   "snr": 0,
+   "cer": 0.5,
+   "color_ok": true,
+   "seconds": 3.371,
+   "audio_s": 1.8
+  },
+  {
+   "ref": "파란 공 줘",
+   "hyp": "파란 공적",
+   "snr": null,
+   "cer": 0.25,
+   "color_ok": true,
+   "seconds": 1.027,
+   "audio_s": 1.75
+  },
+  {
+   "ref": "파란 공 줘",
+   "hyp": "파란 공",
+   "snr": 10,
+   "cer": 0.25,
+   "color_ok": true,
+   "seconds": 1.026,
+   "audio_s": 1.75
+  },
+  {
+   "ref": "파란 공 줘",
+   "hyp": "빨간 공, 파란 컵",
+   "snr": 0,
+   "cer": 1.25,
+   "color_ok": false,
+   "seconds": 1.077,
+   "audio_s": 1.75
+  },
+  {
+   "ref": "초록 공 줘",
+   "hyp": "초록 공적",
+   "snr": null,
+   "cer": 0.25,
+   "color_ok": true,
+   "seconds": 1.074,
+   "audio_s": 1.66
+  },
+  {
+   "ref": "초록 공 줘",
+   "hyp": "초록 공장",
+   "snr": 10,
+   "cer": 0.25,
+   "color_ok": true,
+   "seconds": 2.745,
+   "audio_s": 1.66
+  },
+  {
+   "ref": "초록 공 줘",
+   "hyp": "그것도 좋아",
+   "snr": 0,
+   "cer": 1.25,
+   "color_ok": false,
+   "seconds": 2.812,
+   "audio_s": 1.66
+  },
+  {
+   "ref": "빨간 공 하나 주세요",
+   "hyp": "빨간 공 하나 주세요",
+   "snr": null,
+   "cer": 0.0,
+   "color_ok": true,
+   "seconds": 1.044,
+   "audio_s": 2.37
+  },
+  {
+   "ref": "빨간 공 하나 주세요",
+   "hyp": "빨간 공 하나 주세요",
+   "snr": 10,
+   "cer": 0.0,
+   "color_ok": true,
+   "seconds": 1.02,
+   "audio_s": 2.37
+  },
+  {
+   "ref": "빨간 공 하나 주세요",
+   "hyp": "빨간 공 하나 주세요",
+   "snr": 0,
+   "cer": 0.0,
+   "color_ok": true,
+   "seconds": 1.091,
+   "audio_s": 2.37
+  },
+  {
+   "ref": "파란 공 하나 주세요",
+   "hyp": "파란 공 하나 주세요",
+   "snr": null,
+   "cer": 0.0,
+   "color_ok": true,
+   "seconds": 1.032,
+   "audio_s": 2.31
+  },
+  {
+   "ref": "파란 공 하나 주세요",
+   "hyp": "파란 분 하나 주세요",
+   "snr": 10,
+   "cer": 0.125,
+   "color_ok": true,
+   "seconds": 1.078,
+   "audio_s": 2.31
+  },
+  {
+   "ref": "파란 공 하나 주세요",
+   "hyp": "빨간 공, 파란 컵, 볼트, 너트, 영상에 있으면 인식해줘",
+   "snr": 0,
+   "cer": 2.25,
+   "color_ok": false,
+   "seconds": 1.275,
+   "audio_s": 2.31
+  },
+  {
+   "ref": "초록 공 하나 주세요",
+   "hyp": "초록공 하나 주세요",
+   "snr": null,
+   "cer": 0.0,
+   "color_ok": true,
+   "seconds": 1.031,
+   "audio_s": 2.21
+  },
+  {
+   "ref": "초록 공 하나 주세요",
+   "hyp": "초록 공 하나 주세요",
+   "snr": 10,
+   "cer": 0.0,
+   "color_ok": true,
+   "seconds": 1.043,
+   "audio_s": 2.21
+  },
+  {
+   "ref": "초록 공 하나 주세요",
+   "hyp": "구독과 좋아요 부탁드려요",
+   "snr": 0,
+   "cer": 1.25,
+   "color_ok": false,
+   "seconds": 3.017,
+   "audio_s": 2.21
+  },
+  {
+   "ref": "빨간 공 가져와",
+   "hyp": "빨간 공 가져와",
+   "snr": null,
+   "cer": 0.0,
+   "color_ok": true,
+   "seconds": 1.085,
+   "audio_s": 2.04
+  },
+  {
+   "ref": "빨간 공 가져와",
+   "hyp": "하이안, 퇴짜와라",
+   "snr": 10,
+   "cer": 1.0,
+   "color_ok": false,
+   "seconds": 5.13,
+   "audio_s": 2.04
+  },
+  {
+   "ref": "빨간 공 가져와",
+   "hyp": "빨간 공, 파란",
+   "snr": 0,
+   "cer": 0.5,
+   "color_ok": false,
+   "seconds": 1.078,
+   "audio_s": 2.04
+  },
+  {
+   "ref": "파란 공 가져와",
+   "hyp": "파란 공 가져와",
+   "snr": null,
+   "cer": 0.0,
+   "color_ok": true,
+   "seconds": 1.033,
+   "audio_s": 1.97
+  },
+  {
+   "ref": "파란 공 가져와",
+   "hyp": "파란 컵 하지마",
+   "snr": 10,
+   "cer": 0.6667,
+   "color_ok": true,
+   "seconds": 1.03,
+   "audio_s": 1.97
+  },
+  {
+   "ref": "파란 공 가져와",
+   "hyp": "빨간 공, 파란 컵, 볼트",
+   "snr": 0,
+   "cer": 1.1667,
+   "color_ok": false,
+   "seconds": 1.105,
+   "audio_s": 1.97
+  },
+  {
+   "ref": "초록 공 가져와",
+   "hyp": "초록 공 가져와",
+   "snr": null,
+   "cer": 0.0,
+   "color_ok": true,
+   "seconds": 1.041,
+   "audio_s": 1.88
+  },
+  {
+   "ref": "초록 공 가져와",
+   "hyp": "추록 공 타지않아",
+   "snr": 10,
+   "cer": 0.8333,
+   "color_ok": false,
+   "seconds": 2.991,
+   "audio_s": 1.88
+  },
+  {
+   "ref": "초록 공 가져와",
+   "hyp": "푸르신 타자",
+   "snr": 0,
+   "cer": 1.0,
+   "color_ok": false,
+   "seconds": 3.069,
+   "audio_s": 1.88
+  },
+  {
+   "ref": "빨강 공 좀 줄래",
+   "hyp": "빨간 공총줄래",
+   "snr": null,
+   "cer": 0.3333,
+   "color_ok": true,
+   "seconds": 1.078,
+   "audio_s": 2.21
+  },
+  {
+   "ref": "빨강 공 좀 줄래",
+   "hyp": "빨간 공, 중, 진, 액",
+   "snr": 10,
+   "cer": 0.6667,
+   "color_ok": true,
+   "seconds": 1.081,
+   "audio_s": 2.21
+  },
+  {
+   "ref": "빨강 공 좀 줄래",
+   "hyp": "빨간 공, 핑, 핑, 핑, 핑, 핑.",
+   "snr": 0,
+   "cer": 1.0,
+   "color_ok": true,
+   "seconds": 1.115,
+   "audio_s": 2.21
+  },
+  {
+   "ref": "파랑 공 좀 줄래",
+   "hyp": "파란 공 좀 줄래",
+   "snr": null,
+   "cer": 0.1667,
+   "color_ok": true,
+   "seconds": 1.076,
+   "audio_s": 2.14
+  },
+  {
+   "ref": "파랑 공 좀 줄래",
+   "hyp": "파란 공총 중에",
+   "snr": 10,
+   "cer": 0.6667,
+   "color_ok": true,
+   "seconds": 1.063,
+   "audio_s": 2.14
+  },
+  {
+   "ref": "파랑 공 좀 줄래",
+   "hyp": "파란 공, 컵, 볼트",
+   "snr": 0,
+   "cer": 0.6667,
+   "color_ok": true,
+   "seconds": 1.069,
+   "audio_s": 2.14
+  },
+  {
+   "ref": "녹색 공 좀 줄래",
+   "hyp": "녹색 공총줄래",
+   "snr": null,
+   "cer": 0.1667,
+   "color_ok": true,
+   "seconds": 1.068,
+   "audio_s": 2.15
+  },
+  {
+   "ref": "녹색 공 좀 줄래",
+   "hyp": "로켓 공중증액",
+   "snr": 10,
+   "cer": 0.8333,
+   "color_ok": false,
+   "seconds": 1.058,
+   "audio_s": 2.15
+  },
+  {
+   "ref": "녹색 공 좀 줄래",
+   "hyp": "이렇게 풍성스러워",
+   "snr": 0,
+   "cer": 1.3333,
+   "color_ok": false,
+   "seconds": 2.892,
+   "audio_s": 2.15
+  },
+  {
+   "ref": "빨간 공 말고 파란 공",
+   "hyp": "빨간 공 말고 파란 공",
+   "snr": null,
+   "cer": 0.0,
+   "color_ok": true,
+   "seconds": 1.06,
+   "audio_s": 2.6
+  },
+  {
+   "ref": "빨간 공 말고 파란 공",
+   "hyp": "빨간 공 말고 파란 공",
+   "snr": 10,
+   "cer": 0.0,
+   "color_ok": true,
+   "seconds": 1.028,
+   "audio_s": 2.6
+  },
+  {
+   "ref": "빨간 공 말고 파란 공",
+   "hyp": "빨간 공 말고 파란 공",
+   "snr": 0,
+   "cer": 0.0,
+   "color_ok": true,
+   "seconds": 1.049,
+   "audio_s": 2.6
+  },
+  {
+   "ref": "파란 공 말고 초록 공",
+   "hyp": "파란 공 말고 초록 공",
+   "snr": null,
+   "cer": 0.0,
+   "color_ok": true,
+   "seconds": 1.083,
+   "audio_s": 2.52
+  },
+  {
+   "ref": "파란 공 말고 초록 공",
+   "hyp": "파란 공 말고 초록공",
+   "snr": 10,
+   "cer": 0.0,
+   "color_ok": true,
+   "seconds": 1.058,
+   "audio_s": 2.52
+  },
+  {
+   "ref": "파란 공 말고 초록 공",
+   "hyp": "파란 공 말도 틀었군",
+   "snr": 0,
+   "cer": 0.5,
+   "color_ok": false,
+   "seconds": 1.068,
+   "audio_s": 2.52
+  },
+  {
+   "ref": "초록 공 말고 빨간 공",
+   "hyp": "초록 공 말고 빨간 공",
+   "snr": null,
+   "cer": 0.0,
+   "color_ok": true,
+   "seconds": 1.043,
+   "audio_s": 2.46
+  },
+  {
+   "ref": "초록 공 말고 빨간 공",
+   "hyp": "초록 공 말고 빨간 공",
+   "snr": 10,
+   "cer": 0.0,
+   "color_ok": true,
+   "seconds": 1.058,
+   "audio_s": 2.46
+  },
+  {
+   "ref": "초록 공 말고 빨간 공",
+   "hyp": "프루킹 말고 빨간 공",
+   "snr": 0,
+   "cer": 0.375,
+   "color_ok": true,
+   "seconds": 1.07,
+   "audio_s": 2.46
+  }
+ ]
+}

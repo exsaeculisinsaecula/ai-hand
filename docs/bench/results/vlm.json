@@ -1,0 +1,718 @@
+{
+ "env": {
+  "date": "2026-12-04",
+  "model": "gemma3:4b",
+  "ollama": "0.40.19",
+  "os": "Windows-11-10.0.26300-SP0",
+  "python": "3.14.8",
+  "cpu": "AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD"
+ },
+ "latency": {
+  "cold_s": [
+   4.774,
+   2.789,
+   2.787
+  ],
+  "warm_s": [
+   0.15,
+   0.159,
+   0.136,
+   0.137,
+   0.154,
+   0.137,
+   0.158,
+   0.136,
+   0.158,
+   0.158,
+   0.135,
+   0.16,
+   0.155,
+   0.151,
+   0.137,
+   0.153,
+   0.134,
+   0.143,
+   0.151,
+   0.144
+  ]
+ },
+ "color": {
+  "n_per_class": 10,
+  "rows": [
+   {
+    "truth": "red",
+    "pred": "red",
+    "founds": {
+     "red": true,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.466
+   },
+   {
+    "truth": "red",
+    "pred": "red",
+    "founds": {
+     "red": true,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.492
+   },
+   {
+    "truth": "red",
+    "pred": "red",
+    "founds": {
+     "red": true,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.479
+   },
+   {
+    "truth": "red",
+    "pred": "red",
+    "founds": {
+     "red": true,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.488
+   },
+   {
+    "truth": "red",
+    "pred": "red",
+    "founds": {
+     "red": true,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.478
+   },
+   {
+    "truth": "red",
+    "pred": "red",
+    "founds": {
+     "red": true,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.451
+   },
+   {
+    "truth": "red",
+    "pred": "red",
+    "founds": {
+     "red": true,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.465
+   },
+   {
+    "truth": "red",
+    "pred": "red",
+    "founds": {
+     "red": true,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.493
+   },
+   {
+    "truth": "red",
+    "pred": "red",
+    "founds": {
+     "red": true,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.473
+   },
+   {
+    "truth": "red",
+    "pred": "red",
+    "founds": {
+     "red": true,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.474
+   },
+   {
+    "truth": "blue",
+    "pred": "blue",
+    "founds": {
+     "red": false,
+     "blue": true,
+     "green": false
+    },
+    "seconds": 1.451
+   },
+   {
+    "truth": "blue",
+    "pred": "blue",
+    "founds": {
+     "red": false,
+     "blue": true,
+     "green": false
+    },
+    "seconds": 1.485
+   },
+   {
+    "truth": "blue",
+    "pred": "blue",
+    "founds": {
+     "red": false,
+     "blue": true,
+     "green": false
+    },
+    "seconds": 1.485
+   },
+   {
+    "truth": "blue",
+    "pred": "blue",
+    "founds": {
+     "red": false,
+     "blue": true,
+     "green": false
+    },
+    "seconds": 1.485
+   },
+   {
+    "truth": "blue",
+    "pred": "blue",
+    "founds": {
+     "red": false,
+     "blue": true,
+     "green": false
+    },
+    "seconds": 1.519
+   },
+   {
+    "truth": "blue",
+    "pred": "blue",
+    "founds": {
+     "red": false,
+     "blue": true,
+     "green": false
+    },
+    "seconds": 1.472
+   },
+   {
+    "truth": "blue",
+    "pred": "blue",
+    "founds": {
+     "red": false,
+     "blue": true,
+     "green": false
+    },
+    "seconds": 1.449
+   },
+   {
+    "truth": "blue",
+    "pred": "blue",
+    "founds": {
+     "red": false,
+     "blue": true,
+     "green": false
+    },
+    "seconds": 1.517
+   },
+   {
+    "truth": "blue",
+    "pred": "blue",
+    "founds": {
+     "red": false,
+     "blue": true,
+     "green": false
+    },
+    "seconds": 1.48
+   },
+   {
+    "truth": "blue",
+    "pred": "blue",
+    "founds": {
+     "red": false,
+     "blue": true,
+     "green": false
+    },
+    "seconds": 1.508
+   },
+   {
+    "truth": "green",
+    "pred": "green",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": true
+    },
+    "seconds": 1.496
+   },
+   {
+    "truth": "green",
+    "pred": "green",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": true
+    },
+    "seconds": 1.474
+   },
+   {
+    "truth": "green",
+    "pred": "green",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": true
+    },
+    "seconds": 1.508
+   },
+   {
+    "truth": "green",
+    "pred": "green",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": true
+    },
+    "seconds": 1.505
+   },
+   {
+    "truth": "green",
+    "pred": "green",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": true
+    },
+    "seconds": 1.476
+   },
+   {
+    "truth": "green",
+    "pred": "green",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": true
+    },
+    "seconds": 1.503
+   },
+   {
+    "truth": "green",
+    "pred": "green",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": true
+    },
+    "seconds": 1.476
+   },
+   {
+    "truth": "green",
+    "pred": "green",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": true
+    },
+    "seconds": 1.458
+   },
+   {
+    "truth": "green",
+    "pred": "green",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": true
+    },
+    "seconds": 1.464
+   },
+   {
+    "truth": "green",
+    "pred": "green",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": true
+    },
+    "seconds": 1.498
+   },
+   {
+    "truth": "empty",
+    "pred": "empty",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.479
+   },
+   {
+    "truth": "empty",
+    "pred": "empty",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.475
+   },
+   {
+    "truth": "empty",
+    "pred": "empty",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.502
+   },
+   {
+    "truth": "empty",
+    "pred": "empty",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.488
+   },
+   {
+    "truth": "empty",
+    "pred": "empty",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.489
+   },
+   {
+    "truth": "empty",
+    "pred": "empty",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.474
+   },
+   {
+    "truth": "empty",
+    "pred": "empty",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.507
+   },
+   {
+    "truth": "empty",
+    "pred": "empty",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.484
+   },
+   {
+    "truth": "empty",
+    "pred": "empty",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.471
+   },
+   {
+    "truth": "empty",
+    "pred": "empty",
+    "founds": {
+     "red": false,
+     "blue": false,
+     "green": false
+    },
+    "seconds": 1.472
+   }
+  ]
+ },
+ "request": {
+  "rows": [
+   {
+    "request": "빨간 공 줘",
+    "kind": "직접",
+    "answer": "red",
+    "rule": "red",
+    "vlm": "red",
+    "method": "VLM",
+    "seconds": 0.52
+   },
+   {
+    "request": "파란 공 하나 주세요",
+    "kind": "직접",
+    "answer": "blue",
+    "rule": "blue",
+    "vlm": "blue",
+    "method": "VLM",
+    "seconds": 0.53
+   },
+   {
+    "request": "초록 공",
+    "kind": "직접",
+    "answer": "green",
+    "rule": "green",
+    "vlm": "green",
+    "method": "VLM",
+    "seconds": 0.5
+   },
+   {
+    "request": "빨강 좀",
+    "kind": "직접",
+    "answer": "red",
+    "rule": "red",
+    "vlm": "red",
+    "method": "VLM",
+    "seconds": 0.51
+   },
+   {
+    "request": "녹색 공 주십시오",
+    "kind": "직접",
+    "answer": "green",
+    "rule": "green",
+    "vlm": "green",
+    "method": "VLM",
+    "seconds": 0.57
+   },
+   {
+    "request": "블루 볼 줘",
+    "kind": "직접",
+    "answer": "blue",
+    "rule": "blue",
+    "vlm": "blue",
+    "method": "VLM",
+    "seconds": 0.55
+   },
+   {
+    "request": "red ball please",
+    "kind": "영어",
+    "answer": "red",
+    "rule": "red",
+    "vlm": "red",
+    "method": "VLM",
+    "seconds": 0.53
+   },
+   {
+    "request": "give me the green one",
+    "kind": "영어",
+    "answer": "green",
+    "rule": "green",
+    "vlm": "green",
+    "method": "VLM",
+    "seconds": 0.53
+   },
+   {
+    "request": "blue",
+    "kind": "영어",
+    "answer": "blue",
+    "rule": "blue",
+    "vlm": "blue",
+    "method": "VLM",
+    "seconds": 0.51
+   },
+   {
+    "request": "빨간공하나줘",
+    "kind": "띄어쓰기",
+    "answer": "red",
+    "rule": "red",
+    "vlm": "red",
+    "method": "VLM",
+    "seconds": 0.51
+   },
+   {
+    "request": "파랑공줄래",
+    "kind": "띄어쓰기",
+    "answer": "blue",
+    "rule": "blue",
+    "vlm": "blue",
+    "method": "VLM",
+    "seconds": 0.63
+   },
+   {
+    "request": "사과 색 공 줘",
+    "kind": "비유",
+    "answer": "red",
+    "rule": null,
+    "vlm": "red",
+    "method": "VLM",
+    "seconds": 0.65
+   },
+   {
+    "request": "하늘색 공 주세요",
+    "kind": "비유",
+    "answer": "blue",
+    "rule": null,
+    "vlm": "blue",
+    "method": "VLM",
+    "seconds": 0.7
+   },
+   {
+    "request": "풀색 공 하나",
+    "kind": "비유",
+    "answer": "green",
+    "rule": null,
+    "vlm": "green",
+    "method": "VLM",
+    "seconds": 0.64
+   },
+   {
+    "request": "딸기 같은 색으로 줘",
+    "kind": "비유",
+    "answer": "red",
+    "rule": null,
+    "vlm": "red",
+    "method": "VLM",
+    "seconds": 0.64
+   },
+   {
+    "request": "바다 색 공",
+    "kind": "비유",
+    "answer": "blue",
+    "rule": null,
+    "vlm": "blue",
+    "method": "VLM",
+    "seconds": 0.58
+   },
+   {
+    "request": "잔디 색 볼 줘",
+    "kind": "비유",
+    "answer": "green",
+    "rule": null,
+    "vlm": "green",
+    "method": "VLM",
+    "seconds": 0.6
+   },
+   {
+    "request": "소방차 색 공",
+    "kind": "비유",
+    "answer": "red",
+    "rule": null,
+    "vlm": "red",
+    "method": "VLM",
+    "seconds": 0.69
+   },
+   {
+    "request": "나뭇잎 색깔 공",
+    "kind": "비유",
+    "answer": "green",
+    "rule": null,
+    "vlm": "green",
+    "method": "VLM",
+    "seconds": 0.62
+   },
+   {
+    "request": "빨간 공 말고 파란 공",
+    "kind": "부정",
+    "answer": "blue",
+    "rule": "blue",
+    "vlm": "blue",
+    "method": "VLM",
+    "seconds": 0.64
+   },
+   {
+    "request": "파란 거 말고 초록 공 줘",
+    "kind": "부정",
+    "answer": "green",
+    "rule": "green",
+    "vlm": "green",
+    "method": "VLM",
+    "seconds": 0.7
+   },
+   {
+    "request": "초록 공 아니고 빨간 공",
+    "kind": "부정",
+    "answer": "red",
+    "rule": "red",
+    "vlm": "red",
+    "method": "VLM",
+    "seconds": 0.59
+   },
+   {
+    "request": "빨깐 공 줘",
+    "kind": "오타",
+    "answer": "red",
+    "rule": null,
+    "vlm": "red",
+    "method": "VLM",
+    "seconds": 0.59
+   },
+   {
+    "request": "파랑ㄴ 공",
+    "kind": "오타",
+    "answer": "blue",
+    "rule": "blue",
+    "vlm": "blue",
+    "method": "VLM",
+    "seconds": 0.63
+   },
+   {
+    "request": "공 줘",
+    "kind": "모름",
+    "answer": null,
+    "rule": null,
+    "vlm": null,
+    "method": "규칙",
+    "seconds": 0.0
+   },
+   {
+    "request": "아무거나 줘",
+    "kind": "모름",
+    "answer": null,
+    "rule": null,
+    "vlm": null,
+    "method": "규칙",
+    "seconds": 0.0
+   },
+   {
+    "request": "노란 공 줘",
+    "kind": "모름",
+    "answer": null,
+    "rule": null,
+    "vlm": null,
+    "method": "VLM",
+    "seconds": 0.56
+   },
+   {
+    "request": "빨간 공이랑 파란 공 둘 다",
+    "kind": "모름",
+    "answer": null,
+    "rule": null,
+    "vlm": null,
+    "method": "규칙",
+    "seconds": 0.0
+   },
+   {
+    "request": "안녕하세요",
+    "kind": "모름",
+    "answer": null,
+    "rule": null,
+    "vlm": null,
+    "method": "VLM",
+    "seconds": 0.51
+   },
+   {
+    "request": "렌치 가져와",
+    "kind": "모름",
+    "answer": null,
+    "rule": null,
+    "vlm": "red",
+    "method": "VLM",
+    "seconds": 0.81
+   }
+  ]
+ }
+}
