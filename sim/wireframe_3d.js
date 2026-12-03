@@ -1295,7 +1295,7 @@
   }
 
   /** Plain-language status box (replaces the numeric telemetry HUD). */
-  function drawPlainStatus(ctx, world, kin) {
+  function drawPlainStatus(ctx, world, kin, w) {
     const nameOf = (id) => {
       const p = PARTS.find((q) => q.id === id);
       return p ? p.name : `부품 ${id}`;
@@ -1321,27 +1321,48 @@
       : `손 ${grip}`;
 
     const col = tone === 'warn' ? PALETTE.warn : tone === 'pass' ? PALETTE.pass : tone === 'accent' ? PALETTE.accent : '#DCE0E5';
+    // 상자는 3D 칸 안에만: 칸보다 긴 문구는 단어 단위로 두 줄, 그래도 넘치면 글자를 줄임 (예전엔 오른쪽이 잘렸음)
+    const maxText = Math.max(60, (w || 9999) - 20 - 30);
+    const wrap = (text) => {
+      const out = [];
+      let cur = '';
+      for (const word of String(text).split(' ')) {
+        const next = cur ? `${cur} ${word}` : word;
+        if (cur && ctx.measureText(next).width > maxText) { out.push(cur); cur = word; } else cur = next;
+      }
+      if (cur) out.push(cur);
+      return out;
+    };
     ctx.save();
-    ctx.font = '700 14px "IBM Plex Mono", Consolas, monospace';
-    const tw1 = ctx.measureText(title).width;
+    let size = 14;
+    let lines;
+    for (; ; size--) {
+      ctx.font = `700 ${size}px "IBM Plex Mono", Consolas, monospace`;
+      lines = wrap(title);
+      if (size <= 10 || (lines.length <= 2 && lines.every((l) => ctx.measureText(l).width <= maxText))) break;
+    }
+    const tw1 = Math.max(...lines.map((l) => ctx.measureText(l).width));
     ctx.font = '600 11px "IBM Plex Mono", Consolas, monospace';
     const tw2 = ctx.measureText(sub).width;
-    const bw = Math.max(tw1, tw2) + 30;
+    const bw = Math.min(Math.max(tw1, tw2), maxText) + 30;
+    const lineH = size + 4;
+    const subY = 30 + (lines.length - 1) * lineH + 17;
+    const bh = subY - 10 + 9;
     ctx.fillStyle = 'rgba(18, 21, 25, 0.92)';
-    ctx.fillRect(10, 10, bw, 46);
+    ctx.fillRect(10, 10, bw, bh);
     ctx.fillStyle = col;
-    ctx.fillRect(10, 10, 4, 46);
+    ctx.fillRect(10, 10, 4, bh);
     ctx.strokeStyle = 'rgba(154, 162, 172, 0.55)';
     ctx.lineWidth = 1;
-    ctx.strokeRect(10.5, 10.5, bw - 1, 45);
-    ctx.font = '700 14px "IBM Plex Mono", Consolas, monospace';
+    ctx.strokeRect(10.5, 10.5, bw - 1, bh - 1);
+    ctx.font = `700 ${size}px "IBM Plex Mono", Consolas, monospace`;
     ctx.fillStyle = col === '#DCE0E5' ? '#ECEEEB' : col;
-    ctx.fillText(title, 22, 30);
+    lines.forEach((l, i) => ctx.fillText(l, 22, 30 + i * lineH, maxText));
     ctx.font = '600 11px "IBM Plex Mono", Consolas, monospace';
     ctx.fillStyle = '#9AA3AE';
-    ctx.fillText(sub, 22, 47);
+    ctx.fillText(sub, 22, subY, maxText);
     ctx.restore();
-    return { x: 10, y: 10, w: bw, h: 46 };
+    return { x: 10, y: 10, w: bw, h: bh };
   }
 
   /**
@@ -1424,7 +1445,7 @@
     }
 
     const layout = createLabelLayout(w, h, { top: 4, bottom: 4 });
-    const statusRect = drawPlainStatus(ctx, world, kin);
+    const statusRect = drawPlainStatus(ctx, world, kin, w);
     layout.reserve(statusRect.x, statusRect.y, statusRect.w, statusRect.h);
     const pPalm = projectPoint(kin.palmCenter, basis, cam, w, h);
     if (pPalm) layout.reserve(pPalm.x - 30, pPalm.y - 40, 60, 80);
@@ -1512,7 +1533,7 @@
 
     // 7. Labels — status box first, then everything else laid out without overlap
     const layout = createLabelLayout(w, h, { top: 4, bottom: 4 });
-    const statusRect = drawPlainStatus(ctx, world, kin);
+    const statusRect = drawPlainStatus(ctx, world, kin, w);
     layout.reserve(statusRect.x, statusRect.y, statusRect.w, statusRect.h);
     for (const sb of screenBalls) layout.reserve(sb.cx - sb.r, sb.cy - sb.r, sb.r * 2, sb.r * 2);
     const pPalm = projectPoint(kin.palmCenter, basis, cam, w, h);
