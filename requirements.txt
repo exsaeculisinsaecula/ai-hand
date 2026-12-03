@@ -1,6 +1,7 @@
 # 공 전달 로봇 (handover_app.py) — setup_windows.bat / setup_mac.command 가 설치함
 pyserial>=3.5
-numpy<2
+numpy<2; python_version < "3.13"
+numpy; python_version >= "3.13"
 opencv-python-headless==4.10.0.84
 # 공 YOLO 모델을 쓸 때만 (--model)
 ultralytics

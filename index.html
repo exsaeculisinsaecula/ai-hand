@@ -1407,16 +1407,6 @@
 
   body.handover-mode [data-cam="top"] { display: none; }
 
-  .manual-row { display: flex; align-items: center; gap: 10px; border-top: 1px dashed var(--line); }
-  .manual-row[hidden] { display: none !important; }
-  .manual-label { font-size: 14px; letter-spacing: 0.14em; color: var(--text-muted); flex: none; }
-  .manual-btns { display: flex; gap: 8px; min-width: 0; }
-  .manual-btn { height: 40px; min-height: 0; font-size: 15px; padding: 0 14px; white-space: nowrap; }
-  .manual-btn.pass { border-color: var(--c-done); color: var(--c-done); }
-  .manual-btn.warn { border-color: var(--warning); color: var(--warning); }
-  .manual-btn.pass:hover { background: var(--c-done); color: #fff; }
-  .manual-btn.warn:hover { background: var(--warning); color: #fff; }
-  .manual-empty { font-size: 14px; color: var(--text-muted); }
   .col-left .status-col { grid-template-rows: calc(44px + var(--row-gap) + var(--h-primary)) var(--h-secondary) 64px 48px; }
 
   #hiPlace .place-angle span::after { content: ' (정면 90°)'; color: var(--text-muted); }
@@ -1446,8 +1436,6 @@
 
   .col-left .win-titlebar { flex-wrap: wrap; height: auto; min-height: 52px; }
 
-  .manual-btns { flex-wrap: wrap; row-gap: 8px; }
-  .manual-row { flex-wrap: wrap; padding-top: 8px; }
 
   /* ---- short desktop screens (e.g. 1280x720, 1366x768): scroll instead of squeezing ---- */
   @media (min-width: 1021px) and (max-height: 779px) {
@@ -1498,7 +1486,6 @@
     .status-card .sm-grid { padding-left: 0; padding-right: 0; }
     .status-card .sm-name { font-size: 11px; letter-spacing: 0; }
     .status-card .sm-cell { padding-top: 12px; }
-    .manual-btn { flex: 1 1 calc(50% - 8px); font-size: 14px; padding: 0 8px; }
 
     .ask-card .ask-box { padding: 12px 14px 14px !important; }
 
@@ -1579,8 +1566,6 @@
     background: color-mix(in srgb, var(--c-part) 78%, var(--window)) !important;
     border-color: var(--c-part) !important;
   }
-  body[data-part] .manual-btn.pass { border-color: var(--c-part); color: var(--c-part); }
-  body[data-part] .manual-btn.pass:hover { background: var(--c-part); color: #FFFFFF; }
   body[data-part] .ask-field:focus-within { border-bottom-color: var(--c-part); }
 
   /* =====================================================================
@@ -1608,15 +1593,13 @@
   .mp-btn,
   .ask-examples button,
   .ask-send,
-  .manual-btn,
   .ball-btn {
     transition: background-color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease),
                 color var(--t-fast) var(--ease), transform 90ms var(--ease), opacity var(--t-fast) var(--ease) !important;
   }
   .mp-btn:active:not(:disabled),
   .ask-send:active:not(:disabled),
-  .ask-examples button:active,
-  .manual-btn:active { transform: scale(0.97); }
+  .ask-examples button:active { transform: scale(0.97); }
   button:disabled { transition: opacity var(--t-mid) var(--ease) !important; }
   /* 글자·패널 등장 */
   .swap-in { animation: swap-in 260ms var(--ease); }
@@ -1977,7 +1960,6 @@
 
   body.handover-mode .col-left > .status-card .status-top { grid-template-rows: 44px; row-gap: 0; }
   body.handover-mode .col-left > .status-card #smFlow { margin-top: 18px; }
-  body.handover-mode .manual-cancel { margin-left: auto; }
 
   /* ===== 알람 줄 없앰 (연결 그림이 대신) · 손 모델 옆 비상정지 버튼 · 세로 신호등 ===== */
 
@@ -2219,10 +2201,6 @@
           <div class="sm-cell" data-state="DELIVER"><div class="sm-name">잡기</div></div>
           <div class="sm-cell" data-state="HANDOVER"><div class="sm-name">내려놓기</div></div>
           <div class="sm-cell" data-state="RETURN"><div class="sm-name">복귀</div></div>
-        </div>
-        <div class="manual-row" id="manualRow" hidden>
-          <span class="manual-label">수동</span>
-          <div class="manual-btns" id="manualBtns"></div>
         </div>
         <div class="wf-row">
           <div class="wf-slot">
@@ -3081,45 +3059,6 @@
   document.getElementById('placeAngle').addEventListener('change', (ev) => postBackendAction('place_angle', null, { value: ev.target.value }));
 
 
-  // ---- 수동 진행 버튼: 단계마다 사람이 대신 넘길 수 있게 ----
-  let manualSig = '';
-  function renderManual(snap) {
-    const row = document.getElementById('manualRow');
-    const box = document.getElementById('manualBtns');
-    const opts = snap.manual || [];
-    const cancellable = ['REQUEST', 'RECEIVE', 'VERIFY'].includes(snap.state) && !snap.stopped;
-    // 작업 중일 때만 보임 (대기 중 요청 버튼은 입력 예시와 같고, 정지 중 안내는 정지 창이 함)
-    row.hidden = snap.stopped || !opts.length || opts.every((o) => o.key.startsWith('req_'));
-    const sig = opts.map((o) => o.key + o.label).join('|') + (snap.stopped ? 'S' : '') + (cancellable ? 'C' : '');
-    if (sig === manualSig) return;
-    manualSig = sig;
-    box.innerHTML = '';
-    if (!opts.length) {
-      const sp = document.createElement('span');
-      sp.className = 'manual-empty';
-      sp.textContent = snap.stopped ? '비상 정지 중 — 대기 복귀 후 사용' : '-';
-      box.appendChild(sp);
-      return;
-    }
-    for (const o of opts) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = `mp-btn manual-btn row-in ${o.tone || ''}${o.part ? ' ball-btn' : ''}`;
-      if (o.part) b.dataset.part = String(HO_PART[o.part]);
-      b.textContent = o.label;
-      b.addEventListener('click', () => postBackendAction('manual', null, { step: o.key }));
-      box.appendChild(b);
-    }
-    if (cancellable) {                                   // [취소] 는 작업 중에만 여기에
-      const c = document.createElement('button');
-      c.type = 'button';
-      c.className = 'mp-btn manual-btn row-in manual-cancel';
-      c.textContent = '취소';
-      c.addEventListener('click', () => postBackendAction('cancel'));
-      box.appendChild(c);
-    }
-  }
-
   // Space = emergency stop (except while typing in a form field)
   document.addEventListener('keydown', (ev) => {
     if (ev.code !== 'Space' || ev.repeat) return;
@@ -3867,7 +3806,6 @@ ${TOPO_TIP[k]}` : ''}`;
     world.statusTone = snap.stopped || snap.tone === 'warn' ? 'warn'
       : snap.state === 'PLACE' || snap.state === 'HOME' ? 'pass'
       : snap.state === 'IDLE' ? 'idle' : 'accent';
-    renderManual(snap);
     const idx = ['IDLE', 'REQUEST', 'RECEIVE', 'VERIFY', 'GRIP', 'PLACE', 'HOME'].indexOf(snap.state);
     statusCard.dataset.state = snap.stopped ? 'STOP' : (snap.state === 'PLACE' ? 'HANDOVER' : snap.state === 'RECEIVE' ? 'CONFIRM' : snap.state);
     statusCard.dataset.part = snap.target ? String(HO_PART[snap.target]) : '';
