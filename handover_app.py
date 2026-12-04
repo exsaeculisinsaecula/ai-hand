@@ -23,7 +23,8 @@ import webbrowser
 
 import cv2
 
-from controller.estop import EStop, GuardedLink, MockSwitchWorld, SerialLoopDevice, list_serial_ports
+from controller.estop import EStop, GuardedLink, MockSwitchWorld, SerialLoopDevice, gpio_input_cfg, gpio_input_setup, \
+    gpio_pin, gpio_setup, gpio_unavailable, list_serial_ports, parse_gpio_pin, parse_gpio_pins
 from controller.handover import HandoverTask
 from vision.parts import LABELS, PartClassifier, PartResult, YoloParts, detect_change, find_balls
 
@@ -384,18 +385,22 @@ class Runtime:
     DEFAULT_ROI = (0.30, 0.22, 0.70, 0.78)       # 쥘 자리: 화면 가운데 넉넉한 사각형
 
     def __init__(self, link, camera_index: int, model_path: Path | None = None, conf: float = 0.35, vlm=None,
-                 tray_roi: tuple | None = None):
+                 tray_roi: tuple | None = None, estop_gpio: tuple[int, int] | None = None,
+                 estop_gpio_input: int | None = None):
         self.tray_roi = tray_roi                    # 쟁반 영역(정규화). 없으면 '손 영역 밖 전체'를 쟁반으로 봄
         self.link = link
         # 비상정지: 물리 버튼 감시 + 잠금. 작업(task)은 GuardedLink 를 거쳐서만 로봇에 명령한다.
-        self._mock_switch = MockSwitchWorld() if getattr(link, "is_mock", False) else None
+        # --mock 이라도 GPIO 옵션을 주면 실제 버튼(GPIO)을 읽는다 — 가상 버튼은 GPIO 옵션 없는 --mock 에서만.
+        mock_link = getattr(link, "is_mock", False)
+        gpio_flag = estop_gpio is not None or estop_gpio_input is not None
+        self._mock_switch = MockSwitchWorld() if mock_link and not gpio_flag else None
+        self._estop_persist = not mock_link           # 모의 실행은 실제 설정(등록)을 건드리지 않음
         self._home_pending = False
-        self.estop = EStop(link, cfg=None if self._mock_switch else self.read_settings().get("estop"),
-                           log=lambda d, t: self.task._log(d, t),
-                           lister=self._mock_switch.lister if self._mock_switch else list_serial_ports,
-                           opener=self._mock_switch.opener if self._mock_switch else SerialLoopDevice,
+        es_kw, es_cfg, es_note = self._estop_setup(None if mock_link else self.read_settings().get("estop"),
+                                                   estop_gpio, estop_gpio_input)
+        self.estop = EStop(link, cfg=es_cfg, log=lambda d, t: self.task._log(d, t),
                            exclude_ports=lambda: {getattr(link, "port", "")} - {"", "mock"},
-                           on_save=self._save_estop, mock_world=self._mock_switch)
+                           on_save=self._save_estop, mock_world=self._mock_switch, **es_kw)
         self.task = HandoverTask(GuardedLink(link, self.estop), vlm=vlm)
         self.task.frame_source = lambda: self.frame           # VLM 확인용 현재 프레임
         self.task.palm_crop = self._palm_crop                  # VLM 에 보여 줄 손 영역 사진
@@ -444,6 +449,11 @@ class Runtime:
         self.palm_roi = self._load_roi()
         self._load_settings()
         self.estop.start()
+        if es_note:
+            self.task._log("ERR", f"[비상정지] {es_note}")
+        if self.estop.is_gpio:
+            way = "GND 방식" if self.estop.kind == "gpio_input" else "루프 방식"
+            self.task._log("SYS", f"비상정지 감시: 라즈베리 파이 GPIO {way} — {self.estop.wiring_hint()}")
         if not self.estop.cfg:
             self.task._log("SYS", "비상정지 스위치 연결 끊김 (등록 안 됨) — 화면의 [비상 정지]·Space 와 micro:bit A+B 만 쓸 수 있습니다")
         self.recv_bg = None
@@ -483,8 +493,33 @@ class Runtime:
         except (TypeError, ValueError):
             pass
 
+    def _estop_setup(self, saved: dict | None, gpio: tuple[int, int] | None, gpio_input: int | None):
+        """비상정지 감시 방식 고르기 — 실행 옵션 > 지난번 GPIO 등록 > USB-시리얼 어댑터(기본).
+
+        돌려줌: (EStop 인자, 감시 설정 cfg, 기록할 알림). GND 방식은 핀이 정해지면 등록 없이 바로 감시한다.
+        """
+        kind = (saved or {}).get("kind")
+        if gpio is None and gpio_input is None and kind in ("gpio", "gpio_input"):   # 지난번 GPIO 등록 → 같은 핀
+            try:
+                if kind == "gpio_input":
+                    gpio_input = gpio_pin(saved["in"])
+                else:
+                    gpio = (gpio_pin(saved["out"]), gpio_pin(saved["in"]))
+            except (KeyError, ValueError):
+                saved = None
+        if gpio_input is not None:                   # GND 방식: C → GND, NC → 핀(내부 풀업)
+            return gpio_input_setup(gpio_input), gpio_input_cfg(gpio_input), ""
+        if gpio is not None:                         # 루프 방식: 출력 → 1kΩ → C, NC → 입력
+            kw = gpio_setup(*gpio)
+            if saved and (saved.get("kind") != "gpio" or (saved.get("out"), saved.get("in")) != kw["line_pairs"][0]):
+                return kw, None, "비상정지 감시를 GPIO 루프 방식으로 바꿨습니다 — [스위치 등록]으로 버튼을 다시 확인하십시오"
+            return kw, saved, ""
+        if self._mock_switch:
+            return {"lister": self._mock_switch.lister, "opener": self._mock_switch.opener}, None, ""
+        return {"lister": list_serial_ports, "opener": SerialLoopDevice}, saved, ""
+
     def _save_estop(self, cfg: dict | None) -> None:
-        if self._mock_switch is None:                 # 모의 실행은 실제 설정을 건드리지 않음
+        if self._estop_persist:                       # 모의 실행은 실제 설정(등록)을 건드리지 않음
             self._save_settings(estop=cfg)
 
     def _save_settings(self, **extra) -> None:
@@ -887,7 +922,10 @@ class Runtime:
         if self._home_pending and connected and self.task.state == "IDLE" and not self.task.stopped \
                 and self.estop.allow("HOME"):
             self._home_pending = False               # 시작 직후 스위치 확인을 기다렸다가 첫 HOME
-            self.task._send("HOME")
+            if self.estop.home_blocked:              # 시작할 때 스위치 문제가 있었음 → 풀었다고 로봇이 움직이면 안 됨
+                self.task.home_first = True          # 첫 요청 때 OPEN 대신 HOME (손 펴기 + 펌웨어 정지 상태 풀기)
+            else:
+                self.task._send("HOME")
 
     STALL_S = 5.0
 
@@ -908,8 +946,11 @@ class Runtime:
 
     def on_robot_connect(self) -> None:
         with self.lock:
-            if self.estop.latched:
-                self.estop.robot_connected()             # 정지 중: HOME 대신 STOP (재부팅으로 풀린 펌웨어 정지를 다시 걸기)
+            if self.estop.latched or self.estop.prearm_problem():
+                self.estop.robot_connected()             # 정지 중 · 스위치 확인 전 문제: HOME 대신 STOP
+                self._home_pending = not self.estop.latched
+            elif self.estop.allow("HOME") and self.estop.home_blocked:
+                self.task.home_first = True              # 시작 때 스위치 문제가 있었음 → 스스로 움직이지 않고 첫 요청 때 HOME
             elif self.estop.allow("HOME"):
                 self.task._send("HOME")
             else:
@@ -1101,7 +1142,7 @@ class Runtime:
             elif a == "estop_unpair":
                 ok, msg = self.estop.unpair()
             elif self._mock_switch is None:
-                ok, msg = False, "가상 버튼은 --mock 실행에서만 쓸 수 있습니다"
+                ok, msg = False, "가상 버튼은 GPIO 옵션 없이 --mock 으로 실행할 때만 쓸 수 있습니다"
             else:                                         # --mock: 가상 비상정지 버튼 누르기 · 어댑터 빼기
                 if "pressed" in p:
                     self._mock_switch.pressed = bool(p["pressed"])
@@ -1249,9 +1290,29 @@ def main() -> None:
     ap.add_argument("--point-left", type=float, default=135, help="쟁반 왼쪽 끝을 향하는 손목 각도 (보정)")
     ap.add_argument("--point-right", type=float, default=45, help="쟁반 오른쪽 끝을 향하는 손목 각도 (보정)")
     ap.add_argument("--point-hold", type=float, default=1.5, help="가리킨 채 멈추는 시간 (초)")
+    ap.add_argument("--estop-gpio-input", default=None, metavar="PIN",
+                    help="라즈베리 파이 GPIO 비상정지, GND 방식 (BCM 번호, 예: 17): 버튼 C → GND(물리 6번), NC → 이 핀"
+                         "(GPIO17 = 물리 11번, 내부 풀업). LOW = 풀림, HIGH = 눌림 · 단선 → 정지. "
+                         "--mock 과 함께 쓰면 로봇만 모의, 버튼은 실제 GPIO")
+    ap.add_argument("--estop-gpio", default="", metavar="OUT,IN",
+                    help="라즈베리 파이 GPIO 비상정지, 루프 방식 (BCM 번호, 예: 17,27): OUT → 1kΩ → 버튼 C, NC → IN. "
+                         "GPIO 옵션을 생략하면 USB-시리얼 어댑터 방식 (지난번 GPIO 로 등록했다면 그 핀)")
     ap.add_argument("--http-port", type=int, default=8090)
     ap.add_argument("--no-browser", action="store_true")
     a = ap.parse_args()
+    try:
+        if a.estop_gpio and a.estop_gpio_input is not None:
+            raise ValueError("--estop-gpio 와 --estop-gpio-input 은 함께 쓸 수 없습니다 (배선이 다릅니다) — 실제 배선에 맞는 하나만 쓰십시오")
+        estop_gpio = parse_gpio_pins(a.estop_gpio) if a.estop_gpio else None
+        estop_gpio_input = parse_gpio_pin(a.estop_gpio_input) if a.estop_gpio_input is not None else None
+    except ValueError as exc:
+        ap.error(str(exc))
+    if estop_gpio is not None or estop_gpio_input is not None:
+        # GPIO 를 못 쓰는 PC 에서 띄우면 정지가 풀리지 않는 화면만 남으므로, 시작하기 전에 이유를 알리고 끝낸다
+        problem = gpio_unavailable()
+        if problem:
+            print(f"[비상정지] {problem}", file=sys.stderr)
+            sys.exit(2)
 
     link = MockLink() if a.mock else RobotLink(port_hint=a.port)
     vlm = None
@@ -1262,7 +1323,8 @@ def main() -> None:
     if a.camera is None:
         a.camera = int(Runtime.read_settings().get("camera_index", 1))
     mac_camera_preflight(a.camera)
-    rt = Runtime(link, a.camera, model_path=a.model, conf=a.conf, vlm=vlm, tray_roi=tray_roi)
+    rt = Runtime(link, a.camera, model_path=a.model, conf=a.conf, vlm=vlm, tray_roi=tray_roi, estop_gpio=estop_gpio,
+                 estop_gpio_input=estop_gpio_input)
     if a.point:
         rt.task.set_pointing(a.point_left, a.point_right, a.point_hold)
         rt.task._log("SYS", f"가리키기 켜짐 — 쟁반 왼쪽 끝 {a.point_left:.0f}° · 오른쪽 끝 {a.point_right:.0f}°"

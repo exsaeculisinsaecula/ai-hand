@@ -2298,7 +2298,7 @@
       <button type="button" class="mp-btn" id="esMockPress" hidden>가상 버튼 누르기</button>
       <button type="button" class="mp-btn" id="esMockPlug" hidden>가상 어댑터 빼기</button>
     </div>
-    <p class="es-wiring">배선 — 버튼의 NC 접점 ① 은 서보 전원(+)에 직렬로 넣어 전원을 직접 끊고, NC 접점 ② 는 USB-시리얼 어댑터의
+    <p class="es-wiring" id="esWiring">배선 — 버튼의 NC 접점 ① 은 서보 전원(+)에 직렬로 넣어 전원을 직접 끊고, NC 접점 ② 는 USB-시리얼 어댑터의
       출력선(RTS 또는 DTR)과 입력선(CTS · DSR · DCD 중 하나)에 연결합니다. [스위치 등록]을 누르면 어느 선인지 프로그램이 직접 찾습니다.</p>
   </div>
 </div>
@@ -2712,7 +2712,7 @@
   const estopHw = document.getElementById('estopHw');
   const esBlock = document.getElementById('esBlock');
   const esPanel = document.getElementById('esPanel');
-  // 비상정지는 연결됨 / 연결 끊김 두 가지만 (잠깐 끊긴 10초 동안은 '연결됨' 유지)
+  // 비상정지 칸은 연결됨 / 연결 끊김 두 가지만 (눌림 · 끊김은 바로 정지 잠금)
   let hoEstop = null;
   let esUnpairArmed = 0;
   function renderEstopSwitch(es) {
@@ -2741,9 +2741,19 @@
     estopReleaseBtn.disabled = !(estopConfirm.checked && (!es.latched || es.reset_ready));
     // 등록 · 점검 창
     document.getElementById('esInfoState').textContent = `${es.latched ? '정지 잠금 · ' : ''}${es.input_ko} — ${es.detail}`;
-    document.getElementById('esInfoPort').textContent = es.paired ? `${es.connected ? '연결됨' : '연결 끊김'} · ${es.port} · ${es.lines}${es.mock ? ' (가상)' : ''}` : '연결 끊김 (등록된 스위치 없음)';
+    const esGpio = String(es.kind || '').startsWith('gpio');      // gpio (루프 방식) · gpio_input (GND 방식)
+    const esWay = es.kind === 'gpio_input' ? '라즈베리 파이 GND 방식' : '라즈베리 파이 루프 방식';
+    document.getElementById('esInfoPort').textContent = es.paired
+      ? `${es.connected ? '연결됨' : '연결 끊김'} · ${esGpio ? esWay : es.port} · ${es.lines}${es.mock ? ' (가상)' : ''}`
+      : (esGpio ? `${esWay} · 등록된 스위치 없음` : '연결 끊김 (등록된 스위치 없음)');
+    if (esGpio && es.wiring) {                          // 배선 안내는 서버가 실제 핀 번호로 만들어 줌
+      document.getElementById('esWiring').textContent = `배선 (라즈베리 파이와 AIHand 전원을 모두 끈 뒤) — ${es.wiring}. `
+        + 'GPIO 감시는 소프트웨어 정지 신호입니다. 서보 전원을 물리적으로 끊는 것은 별도로 구성하고, '
+        + '이 버튼 접점을 서보 전원(7.4V)에 함께 쓰지 마십시오.';
+    }
+    const esLat = es.latency_ms != null && es.kind !== 'gpio_input' ? ` · 응답 ${es.latency_ms}ms` : '';   // GND 방식은 읽기만 함
     document.getElementById('esInfoCheck').textContent = es.paired
-      ? `${Number(es.cycles).toLocaleString()}회${es.latency_ms != null ? ` · 응답 ${es.latency_ms}ms` : ''}${es.blocked ? ` · 막은 명령 ${es.blocked}개` : ''}`
+      ? `${Number(es.cycles).toLocaleString()}회${esLat}${es.blocked ? ` · 막은 명령 ${es.blocked}개` : ''}`
       : '-';
     const pg = es.pairing || {};
     const order = ['scan', 'press', 'release'];
@@ -3614,7 +3624,7 @@
     S.mb = snap.is_mock ? ['ok', '모의']
       : ({ connected: ['ok', `${rb.port} v${rb.fw}`], no_response: ['bad', '응답 없음'],
         connecting: ['bad', '연결 중'], updating: ['bad', '펌웨어 설치'] }[rb.status] || ['bad', 'USB 없음']);
-    // 비상정지: 연결됨 / 연결 끊김만 (잠깐 끊긴 10초 동안은 연결됨)
+    // 비상정지: 연결됨 / 연결 끊김만
     S.btn = es.connected ? ['ok', '연결됨'] : ['bad', '연결 끊김'];
     const badN = Object.values(S).filter((s) => s[0] === 'bad').length;
     S.pc = ['ok', badN ? `끊김 ${badN}` : '정상'];
