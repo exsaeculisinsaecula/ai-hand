@@ -46,7 +46,7 @@ class FakeBridge(VlmBridge):
 
     def submit_colors(self, img):
         f = Future()
-        f.set_result(self.ask_team_color(img))
+        f.set_result(self.ask_color(img))
         return f
 
 
@@ -103,11 +103,11 @@ class OfflineTest(unittest.TestCase):
 
 
 class CrossCheckTest(unittest.TestCase):
-    """손 위 색은 팀원 ask_vlm 을 세 색에 한 번씩 물어 정한다. 색 규칙은 답이 없을 때만."""
+    """(--vlm-color three) 손 위 색은 팀원 ask_vlm 을 세 색에 한 번씩 물어 정한다. 색 규칙은 답이 없을 때만."""
     make = None
 
     def setUp(self):
-        self.make = VerifyFlowTest.make.__get__(self)
+        self.make = lambda on_palm, **kw: VerifyFlowTest.make(self, on_palm, color_mode="three", **kw)
         self.place = VerifyFlowTest.place.__get__(self)
 
     def test_matching_color_grips_after_three_asks(self):
@@ -165,9 +165,10 @@ class GuardTest(unittest.TestCase):
 class VerifyFlowTest(unittest.TestCase):
     """손 위 공 확인 — 팀 vlm-go 방식 (사진 + 대상 → found true/false)"""
 
-    def make(self, on_palm, verify_below=1.0):
+    def make(self, on_palm, verify_below=1.0, color_mode="single"):
         clock, link = FakeClock(), FakeLink()
-        task = HandoverTask(link, clock=clock, vlm=FakeBridge(check_label=on_palm, verify_below=verify_below))
+        task = HandoverTask(link, clock=clock, vlm=FakeBridge(check_label=on_palm, verify_below=verify_below,
+                                                              color_mode=color_mode))
         task.frame_source = lambda: np.full((480, 640, 3), 255, np.uint8)
         task.palm_crop = lambda: np.full((200, 200, 3), 255, np.uint8)
         task.request("빨간 공 줘", pre=("red", "빨간 공", {"method": "VLM"}))
@@ -189,7 +190,7 @@ class VerifyFlowTest(unittest.TestCase):
         task, link, clock = self.make("red")
         self.place(task, clock)
         self.assertEqual(task.state, "GRIP")
-        self.assertEqual(task.vlm.calls, ["image", "image", "image"])
+        self.assertEqual(task.vlm.calls, ["image"])              # 추론 1회 (기본 color_mode="single")
         self.assertEqual(link.sent[-1], "GRIP")
         self.assertEqual(task.snapshot()["vlm_last"]["saw"], "빨간 공")
 
@@ -401,7 +402,7 @@ class ScriptedColors(FakeBridge):
         super().__init__(**kw)
         self.answers = list(answers)
 
-    def ask_team_color(self, img):
+    def ask_color(self, img):
         trues = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
         founds = {c: c in trues for c in ("red", "blue", "green")}
         t = sorted(trues)
@@ -498,7 +499,7 @@ class TeamCodeImportTest(unittest.TestCase):
 
         mod.ask_vlm = spy
         try:
-            out = VlmBridge().ask_team_color(np.zeros((10, 10, 3), np.uint8))
+            out = VlmBridge(color_mode="three").ask_color(np.zeros((10, 10, 3), np.uint8))
         finally:
             mod.ask_vlm = real
         self.assertEqual([t for t, _ in seen], ["빨간 공", "파란 공", "초록 공"])
@@ -529,3 +530,79 @@ class TeamCodeImportTest(unittest.TestCase):
         mine = Path(__file__).resolve().parents[1] / "vlm_go"
         for f in ("vlm_go.py", "microbit_go.py", "README.md", "requirements.txt", "requirements-voice.txt"):
             self.assertEqual((src / f).read_bytes(), (mine / f).read_bytes(), f)
+
+
+class SinglePassColorTest(unittest.TestCase):
+    """기본(color_mode="single"): 손 위 공 색을 VLM 추론 한 번으로 정한다."""
+
+    class Scripted(VlmBridge):
+        def __init__(self, reply, **kw):
+            super().__init__(**kw)
+            self.reply, self.prompts, self.schemas = reply, [], []
+
+        def _chat(self, prompt, images=None, timeout=20.0, schema=None):
+            self.prompts.append(prompt)
+            self.schemas.append(schema)
+            if isinstance(self.reply, Exception):
+                raise self.reply
+            return self.reply
+
+    def ask(self, reply):
+        b = self.Scripted(reply)
+        return b, b.ask_color(np.zeros((20, 20, 3), np.uint8))
+
+    def test_one_call_with_enum_schema(self):
+        b, out = self.ask('{"ball": "초록 공"}')
+        self.assertEqual(len(b.prompts), 1)
+        self.assertEqual(b.schemas[0]["properties"]["ball"]["enum"], ["빨간 공", "파란 공", "초록 공", "없음", "모름"])
+        self.assertEqual((out["label"], out["ok"], out["ambiguous"]), ("green", True, False))
+        self.assertEqual(out["founds"], {"red": False, "blue": False, "green": True})
+
+    def test_none_means_empty_hand(self):
+        _, out = self.ask('{"ball": "없음"}')
+        self.assertEqual((out["label"], out["ok"], out["ambiguous"]), (None, True, False))
+
+    def test_unsure_is_ambiguous(self):
+        _, out = self.ask('{"ball": "모름"}')
+        self.assertEqual((out["label"], out["ok"], out["ambiguous"]), (None, True, True))
+
+    def test_broken_or_failed_answer_falls_back(self):
+        for reply in ("잘 모르겠어요", '{"ball": "노란 공"}', TimeoutError("timed out")):
+            _, out = self.ask(reply)
+            self.assertFalse(out["ok"], reply)
+
+    def test_palm_label_variants(self):
+        from vision.vlm_bridge import palm_label
+        self.assertEqual([palm_label(t) for t in ("빨간 공", "파란색", "녹색 공", "없음", "모름", "", "빨강과 파랑")],
+                         ["red", "blue", "green", "없음", "모름", None, "모름"])
+
+    def test_three_mode_still_available(self):
+        b = VlmBridge(color_mode="three")
+        b.ask_team = lambda img, target: {"found": target == "blue", "raw": "{}", "seconds": 0.1, "ok": True}
+        self.assertEqual(b.ask_color(np.zeros((8, 8, 3), np.uint8))["label"], "blue")
+        with self.assertRaises(ValueError):
+            VlmBridge(color_mode="two")
+
+    def test_unsure_waits_then_grips(self):
+        """'모름' 이면 쥐지도 NG 하지도 않고 2.5초 뒤 다시 물어, 다음 답이 요청 색이면 쥔다"""
+        answers = ['{"ball": "모름"}', '{"ball": "빨간 공"}']
+
+        class Bridge(FakeBridge):
+            def _chat(self, prompt, images=None, timeout=20.0, schema=None):
+                self.calls.append("image")
+                return answers.pop(0) if len(answers) > 1 else answers[0]
+
+        clock, link = FakeClock(), FakeLink()
+        task = HandoverTask(link, clock=clock, vlm=Bridge())
+        task.palm_crop = lambda: np.full((200, 200, 3), 255, np.uint8)
+        task.request("빨간 공 줘", pre=("red", "빨간 공", {"method": "VLM"}))
+        link.rx.append("DONE,OPEN"); task.step(None)
+        res = {"label": "red", "confidence": 0.8, "box": (200, 150, 80, 80), "motion": 0.0}
+        for _ in range(60):
+            clock.t += 0.2
+            task.step(dict(res))
+            if "GRIP" in link.sent:
+                break
+        self.assertIn("GRIP", link.sent)
+        self.assertNotIn("NG", link.sent)
+        self.assertTrue(any("모름" in l["text"] for l in task.logs))

@@ -426,7 +426,7 @@ class Runtime:
             def _vlm_changed(online: bool) -> None:
                 if online:
                     seen_online[0] = True
-                    self.task._log("SYS", f"VLM 연결됨: {vlm.model} ({vlm.url}) — 문장 이해 + 손 위·쟁반 색은 팀원 ask_vlm")
+                    self.task._log("SYS", f"VLM 연결됨: {vlm.model} ({vlm.url}) — 문장 이해 + 손 위·쟁반 색 " + ("추론 1회" if vlm.color_mode == "single" else "팀원 ask_vlm 세 번"))
                 else:                               # 처음부터 꺼져 있으면 조용히, 쓰다가 끊기면 알람
                     self.task._log("ERR" if seen_online[0] else "SYS",
                                    f"VLM 꺼짐: {vlm.status_note} — 단어 규칙·색 규칙으로 동작")
@@ -1085,7 +1085,9 @@ class Runtime:
             snap["camera"] = {"index": self.camera_index, "off": self.camera_off(), "error": self.cam_error, "fps": round(self.fps, 1),
                               "running": self._camera_ok(), "infer_ms": round(self.infer_ms)}
             vlm_on = self.task.vlm_active()
-            snap["detector"] = {"name": (f"팀원 vlm_go 의 ask_vlm({self.task.vlm.model}) 이 빨간·파란·초록 공을 각각 보고 색을 정함 · 놓임은 화면 변화로 감지" if vlm_on
+            snap["detector"] = {"name": ((f"VLM({self.task.vlm.model}) 이 손 위 공 색을 추론 한 번으로 정함 · 놓임은 화면 변화로 감지"
+                                          if self.task.vlm.color_mode == "single" else
+                                          f"팀원 vlm_go 의 ask_vlm({self.task.vlm.model}) 이 빨간·파란·초록 공을 각각 보고 색을 정함 · 놓임은 화면 변화로 감지") if vlm_on
                                          else self.detector_info), "yolo": self.yolo is not None,
                                 "labels": list(self.yolo.names.values()) if self.yolo else list(LABELS)}
             snap["vlm"] = self.task.vlm.status() if self.task.vlm is not None else {"online": False, "note": "--no-vlm"}
@@ -1283,6 +1285,8 @@ def main() -> None:
     ap.add_argument("--no-vlm", action="store_true", help="VLM(Ollama) 끄기: 단어 규칙·색 규칙만 사용")
     ap.add_argument("--vlm-model", default="gemma3:4b")
     ap.add_argument("--vlm-url", default="http://127.0.0.1:11434")
+    ap.add_argument("--vlm-color", choices=("single", "three"), default="single",
+                    help="손 위 공 색 판정: single = 추론 1회(기본, 빠름) · three = 팀원 ask_vlm 을 세 색에 한 번씩(예전 방식)")
     ap.add_argument("--vlm-verify-below", type=float, default=1.0,
                     help="손 위 공 VLM 확인: 1 = 항상(기본), 0 = 끔(색 규칙만), 그 사이 = 색 규칙 점수가 이보다 낮을 때만")
     ap.add_argument("--tray-roi", default="", help="쟁반 영역 x0,y0,x1,y1 (0~1). 생략하면 손 영역 밖 전체를 쟁반으로 봄")
@@ -1318,7 +1322,7 @@ def main() -> None:
     vlm = None
     if not a.no_vlm:
         from vision.vlm_bridge import VlmBridge
-        vlm = VlmBridge(a.vlm_model, a.vlm_url, verify_below=a.vlm_verify_below)
+        vlm = VlmBridge(a.vlm_model, a.vlm_url, verify_below=a.vlm_verify_below, color_mode=a.vlm_color)
     tray_roi = tuple(float(v) for v in a.tray_roi.split(",")) if a.tray_roi else None
     if a.camera is None:
         a.camera = int(Runtime.read_settings().get("camera_index", 1))

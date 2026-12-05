@@ -3,8 +3,11 @@
 역할
   1. 요청 해석: 대시보드 검색창에 입력한 문장을 VLM 이 이해해 빨간/파란/초록 공 중 하나로 정한다
      (글자만, 사진 없음). 답은 JSON 스키마로 강제한다.
-  2. 손 위 색: 팀원 vlm_go/vlm_go.py 의 ask_vlm() 을 고치지 않고, 빨간 공·파란 공·초록 공에
-     한 번씩 불러 true 인 색을 고른다. 그 색이 요청한 공이면 GRIP, 다른 색이면 NG, 없으면 기다림.
+  2. 손 위 색: 사진 한 장을 VLM 에 한 번만 보여 주고 "빨간 공 / 파란 공 / 초록 공 / 없음 / 모름" 중
+     하나를 JSON 스키마로 답하게 한다 (color_mode="single", 기본). 그 색이 요청한 공이면 GRIP,
+     다른 색이면 NG, 없으면 기다림, 모름이면 잠시 뒤 다시 물음.
+     예전 방식(color_mode="three")은 팀원 vlm_go/vlm_go.py 의 ask_vlm() 을 고치지 않고 세 색에
+     한 번씩 불러 true 인 색을 고른다 — 정확하지만 추론이 세 번이라 약 3배 느림.
 
 Ollama 가 꺼져 있으면 즉시 단어 규칙(parse_request)·색 규칙으로 진행한다 (화면이 멈추지 않도록).
 연결 상태는 백그라운드에서 10초마다 다시 확인하므로, 실행 중에 Ollama 를 켜도 자동으로 붙는다.
@@ -75,6 +78,17 @@ DESCRIBE_PROMPT = ("사진은 로봇 손 부분을 찍은 것이다. 보이는 �
                    "scene: 손 주변에 보이는 것 한 줄, note: 특이사항 한 줄 (없으면 없음).")
 DESCRIBE_FIELDS = ("object", "color", "count", "position", "state", "scene", "note")
 
+# 손 위 공 색 — 추론 한 번으로 세 색 · 없음 · 모름 중 하나 (color_mode="single")
+PALM_COLOR_PROMPT = """사진은 로봇 손바닥 부분을 찍은 것이다. 손바닥 위나 손가락 사이에 놓인 공의 색을 고른다.
+공은 다음 중 하나다.
+{options}
+- 손 위에 공이 없으면 "없음".
+- 공이 두 개 이상이거나, 보이는 색으로 하나를 정할 수 없으면 "모름".
+- 손 밖(배경·책상)에 있는 물건은 보지 않는다. 보이는 색만 근거로 하고 짐작하지 않는다.
+JSON 으로만 답한다: {{"ball": "{names} / 없음 / 모름 중 하나"}}"""
+PALM_NONE, PALM_UNSURE = "없음", "모름"
+COLOR_MODES = ("single", "three")
+
 CHECK_PROMPT = """사진은 로봇 손바닥 위를 찍은 것이다. 손 위에 색깔 공이 하나 있다.
 공은 다음 중 하나다.
 {options}
@@ -124,9 +138,27 @@ def parse_found(raw: str) -> bool | None:
     return None
 
 
+def palm_label(ball: str) -> str | None:
+    """VLM 답 "빨간 공" · "파란색" · "없음" · "모름" → red/blue/green/"없음"/"모름". 알 수 없으면 None."""
+    t = _norm(ball)
+    if not t:
+        return None
+    if "모름" in t or "모르" in t:
+        return PALM_UNSURE
+    if "없" in t:
+        return PALM_NONE
+    hits = [l for l, keys in (("red", ("빨", "붉", "red")), ("blue", ("파", "푸", "blue")),
+                              ("green", ("초록", "녹", "green"))) if any(k in t for k in keys)]
+    return hits[0] if len(hits) == 1 else (PALM_UNSURE if hits else None)
+
+
 class VlmBridge:
     def __init__(self, model: str = "gemma3:4b", url: str = "http://127.0.0.1:11434",
-                 text_timeout: float = 20.0, image_timeout: float = 60.0, verify_below: float = 1.0):
+                 text_timeout: float = 20.0, image_timeout: float = 60.0, verify_below: float = 1.0,
+                 color_mode: str = "single"):
+        if color_mode not in COLOR_MODES:
+            raise ValueError(f"color_mode 는 {COLOR_MODES} 중 하나: {color_mode!r}")
+        self.color_mode = color_mode                # single: 추론 1회 · three: 팀원 ask_vlm 세 번
         self.model = model
         self.url = url.rstrip("/").removesuffix("/v1")
         self.text_timeout = text_timeout
@@ -175,7 +207,7 @@ class VlmBridge:
 
     def status(self) -> dict:
         return {"online": self.online, "model": self.model, "url": self.url, "note": self.status_note,
-                "verify": self.verify_below > 0}
+                "verify": self.verify_below > 0, "color_mode": self.color_mode}
 
     # ---- Ollama 호출 ----
     def _chat(self, prompt: str, images: list[str] | None = None, timeout: float = 20.0,
@@ -307,13 +339,54 @@ class VlmBridge:
                 "ambiguous": len(trues) > 1, "ok": True, "raw": " ".join(raws)[:80],
                 "seconds": round(seconds, 1)}
 
+    def ask_palm_color(self, img: np.ndarray) -> dict:
+        """사진 한 장 → 추론 한 번으로 손 위 공 색. 돌려주는 모양은 ask_team_color 와 같다.
+
+        한 색 → 그 색. "없음" → label None. "모름" → ambiguous (잠시 뒤 다시 물음).
+        응답이 없거나 형식이 깨지면 ok False (그때만 색 규칙으로 대신).
+        """
+        self.stats["check_calls"] += 1
+        names = [LABEL_KO[l] for l in SUPPORTED]
+        options = "\n".join(f"- {LABEL_KO[l]}: {PART_CUES[l]}" for l in SUPPORTED)
+        schema = {"type": "object",
+                  "properties": {"ball": {"type": "string", "enum": names + [PALM_NONE, PALM_UNSURE]}},
+                  "required": ["ball"]}
+        t0 = time.monotonic()
+        try:
+            h, w = img.shape[:2]
+            if max(h, w) > 1024:                          # 팀원 ask_vlm 과 같은 크기 제한
+                s = 1024 / max(h, w)
+                img = cv2.resize(img, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
+            ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            raw = self._chat(PALM_COLOR_PROMPT.format(options=options, names=" / ".join(names)),
+                             [base64.b64encode(buf.tobytes()).decode()], timeout=self.image_timeout, schema=schema)
+            ball = str(parse_json(raw).get("ball", ""))
+        except Exception as exc:
+            raw, ball = f"오류: {exc.__class__.__name__}", ""
+        dt = round(time.monotonic() - t0, 1)
+        label = palm_label(ball)
+        none = {l: False for l in SUPPORTED}
+        if label is None:                                 # 형식이 깨짐 · 응답 없음
+            return {"label": None, "founds": none, "ambiguous": False, "ok": False,
+                    "raw": (raw or "응답 없음")[:80], "seconds": dt}
+        if label == PALM_UNSURE:
+            return {"label": None, "founds": none, "ambiguous": True, "ok": True, "raw": raw.strip()[:80], "seconds": dt}
+        if label == PALM_NONE:
+            return {"label": None, "founds": none, "ambiguous": False, "ok": True, "raw": raw.strip()[:80], "seconds": dt}
+        return {"label": label, "founds": {l: l == label for l in SUPPORTED}, "ambiguous": False, "ok": True,
+                "raw": raw.strip()[:80], "seconds": dt}
+
+    def ask_color(self, img: np.ndarray) -> dict:
+        """손 위 공 색. color_mode 에 따라 추론 1회(single) 또는 팀원 ask_vlm 세 번(three)."""
+        return self.ask_palm_color(img) if self.color_mode == "single" else self.ask_team_color(img)
+
     def submit_colors(self, img: np.ndarray) -> Future:
-        """쥐기 판정용. 화면을 멈추지 않게 백그라운드에서 세 색을 묻는다."""
-        return self._pool.submit(self.ask_team_color, img)
+        """쥐기 판정용. 화면을 멈추지 않게 백그라운드에서 손 위 색을 묻는다."""
+        return self._pool.submit(self.ask_color, img)
 
     def submit_colors_bg(self, img: np.ndarray) -> Future:
         """쟁반·화면 표시용. 쥐기 판정 줄과 따로 돈다."""
-        return self._color_pool.submit(self.ask_team_color, img)
+        return self._color_pool.submit(self.ask_color, img)
 
     def describe(self, img: np.ndarray) -> dict:
         """사진 → {"fields": {object, color, count, position, state, scene, note}, "seconds", "ok"}"""
