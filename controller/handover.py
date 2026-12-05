@@ -3,7 +3,8 @@
   IDLE ─요청(빨간/파란/초록 공)→ REQUEST(손 펴는 중) → RECEIVE(쟁반에서 고른 공을 사람이 집어 손 영역에 올릴 때까지)
       → 맞는 공: GRIP(쥐기) → PLACE(손목 회전 · 펴서 내려놓기 · 복귀) → HOME(손이 비었는지 확인) → IDLE
       → 틀린 공: VERIFY(NG — 손목 흔들기) → RECEIVE(그 공을 치울 때까지 다시 판정하지 않음)
-      → (VLM 켜짐) 손 위 색은 팀원 ask_vlm 을 세 색에 한 번씩 물어 정함 → 요청한 색: GRIP / 다른 색: NG / 없음: 대기
+      → (VLM 켜짐) 손 위 색은 VLM 추론 한 번으로 정함 (--vlm-color three: 팀원 ask_vlm 세 번)
+        → 요청한 색: GRIP / 다른 색: NG / 없음: 대기 / 모름: 잠시 뒤 다시 물음
   (가리키기 켜짐) REQUEST 안에서: 손 펴기 → 쟁반에서 고른 공 쪽으로 손목 회전 → 잠깐 멈춤 → 정면 복귀 → RECEIVE
 
 link        : send(cmd) -> bool|None / poll() -> list[str]
@@ -550,7 +551,7 @@ class HandoverTask:
         self.message = "VLM이 손이 비었는지 확인하는 중"
 
     def _vlm_result(self) -> None:
-        """손 위 색은 팀원 ask_vlm 세 번(빨간·파란·초록)의 true 로 정한다. 답이 없을 때만 색 규칙."""
+        """손 위 색은 VLM 답(추론 1회, 또는 팀원 ask_vlm 세 번)으로 정한다. 답이 없을 때만 색 규칙."""
         fut, res, kind = self._vlm_job
         if not fut.done():
             return
@@ -602,8 +603,12 @@ class HandoverTask:
             else:
                 # 공은 그대로 있으므로 배경을 다시 찍지 않음 (찍으면 공이 '빈 손' 이 되어 다시는 쥐지 않음)
                 self._note_decision(False, None, "대기", seconds, ambiguous=True)
-                self._log("SYS", f"[VLM 색] 손 위 색이 겹침 ({seen}, {seconds}s) — 잠시 뒤 다시 물음")
-                self._enter("RECEIVE", f"VLM: 색이 겹쳐 보입니다 — 잠시 뒤 다시 확인합니다 ({name} 하나만 올려 주십시오)", "warn")
+                if trues:
+                    self._log("SYS", f"[VLM 색] 손 위 색이 겹침 ({seen}, {seconds}s) — 잠시 뒤 다시 물음")
+                    self._enter("RECEIVE", f"VLM: 색이 겹쳐 보입니다 — 잠시 뒤 다시 확인합니다 ({name} 하나만 올려 주십시오)", "warn")
+                else:                                    # 추론 1회 방식에서 VLM 이 '모름' 으로 답함
+                    self._log("SYS", f"[VLM 색] 손 위 색을 정하지 못함 (모름, {seconds}s) — 잠시 뒤 다시 물음")
+                    self._enter("RECEIVE", f"VLM: 색을 확실히 알 수 없습니다 — 잠시 뒤 다시 확인합니다 ({name} 하나만 올려 주십시오)", "warn")
                 self._reset_detection()
                 self._vlm_retry_at = self.clock() + 2.5
                 return

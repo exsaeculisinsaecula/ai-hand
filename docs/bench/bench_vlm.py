@@ -1,8 +1,10 @@
 """README 실험 1 · 2 — VLM(Gemma 3 4B, Ollama) 측정.
 
-  python docs/bench/bench_vlm.py            # 결과: docs/bench/results/vlm.json
+  python docs/bench/bench_vlm.py                     # 추론 1회(기본) → docs/bench/results/vlm_single.json
+  python docs/bench/bench_vlm.py --vlm-color three   # 예전 방식(세 번) → docs/bench/results/vlm.json
 
-실험 1. 손 위 공 색 판정 (대시보드와 같은 경로: VlmBridge.ask_team_color → 팀원 vlm_go.ask_vlm 세 번)
+실험 1. 손 위 공 색 판정 (대시보드와 같은 경로: VlmBridge.ask_color
+        → single: 추론 1회 · three: 팀원 vlm_go.ask_vlm 세 번)
         합성 손바닥 사진 4종(빨강 · 파랑 · 초록 · 빈 손) × N장. 실제 공 사진이 아님에 주의.
 실험 2. 요청 문장 해석: 단어 규칙(parse_request)만 vs 규칙 + VLM(VlmBridge.interpret)
         문장 목록: docs/bench/request_cases_color.csv
@@ -97,7 +99,7 @@ def exp_color(b: VlmBridge) -> dict:
             if i == 0:
                 cv2.imwrite(str(SAMPLES / f"synth_{cls}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 88])
             t0 = time.monotonic()
-            v = b.ask_team_color(img)
+            v = b.ask_color(img)
             wall = time.monotonic() - t0
             if not v["ok"]:
                 pred = "no_answer"
@@ -131,12 +133,12 @@ def exp_latency(b: VlmBridge) -> dict:
     for _ in range(3):
         unload()
         t0 = time.monotonic()
-        b.ask_team(img, "red")
+        b.ask_color(img)
         cold.append(round(time.monotonic() - t0, 3))
     warm = []
     for _ in range(20):
         t0 = time.monotonic()
-        b.ask_team(img, "red")
+        b.ask_color(img)
         warm.append(round(time.monotonic() - t0, 3))
     print(f"  cold {cold} · warm median {statistics.median(warm):.3f}s")
     return {"cold_s": cold, "warm_s": warm}
@@ -144,10 +146,15 @@ def exp_latency(b: VlmBridge) -> dict:
 
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    b = VlmBridge(MODEL, URL)
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--vlm-color", choices=("single", "three"), default="single")
+    mode = ap.parse_args().vlm_color
+    b = VlmBridge(MODEL, URL, color_mode=mode)
+    out_file = OUT / ("vlm.json" if mode == "three" else "vlm_single.json")
     if not b.probe():
         sys.exit(f"Ollama/{MODEL} 없음: {b.status_note}")
-    env = {"date": time.strftime("%Y-%m-%d"), "model": MODEL, "ollama": ollama_version(),
+    env = {"date": time.strftime("%Y-%m-%d"), "model": MODEL, "color_mode": mode, "ollama": ollama_version(),
            "os": platform.platform(), "python": platform.python_version(), "cpu": platform.processor()}
     print("[지연 시간]")
     lat = exp_latency(b)
@@ -155,9 +162,9 @@ def main() -> None:
     color = exp_color(b)
     print("[실험 2] 요청 해석")
     req = exp_request(b)
-    (OUT / "vlm.json").write_text(json.dumps({"env": env, "latency": lat, "color": color, "request": req},
+    out_file.write_text(json.dumps({"env": env, "latency": lat, "color": color, "request": req},
                                              ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"저장: {OUT / 'vlm.json'}")
+    print(f"저장: {out_file}")
 
 
 if __name__ == "__main__":
